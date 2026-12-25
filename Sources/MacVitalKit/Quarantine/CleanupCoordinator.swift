@@ -39,11 +39,19 @@ public struct CleanupCoordinator: Sendable {
     private let rules: RuleIndex
     private let store: QuarantineStore
     private let helper: HelperClient
+    private let selfProtectedPrefixes: [String]
 
-    public init(rules: RuleIndex, store: QuarantineStore, helper: HelperClient) {
+    public init(
+        rules: RuleIndex,
+        store: QuarantineStore,
+        helper: HelperClient,
+        selfProtectedPrefixes: [String]? = nil
+    ) {
         self.rules = rules
         self.store = store
         self.helper = helper
+        self.selfProtectedPrefixes = selfProtectedPrefixes
+            ?? RuleEngine.defaultSelfProtectedPrefixes(quarantineRoot: store.root.path)
     }
 
     /// - Parameters:
@@ -60,7 +68,7 @@ public struct CleanupCoordinator: Sendable {
         let engine = RuleEngine(
             rules: rules,
             processIndex: RunningProcessIndex.snapshot(),
-            selfProtectedPrefixes: [quarantineRoot],
+            selfProtectedPrefixes: selfProtectedPrefixes,
             removalCheckLimit: nil
         )
 
@@ -142,9 +150,16 @@ public struct CleanupCoordinator: Sendable {
                 try await restore(record)
                 outcome.restored.append(record)
             } catch QuarantineError.recordNotFound {
-                // Restored or deleted from the quarantine sheet since. The
-                // user already decided about this one; it is not a failure.
-                outcome.alreadyHandled.append(record)
+                // Distinguish a manual restore (original path exists again) from
+                // an hourly sweep or manual purge (record and file are both gone).
+                if FileManager.default.fileExists(atPath: record.originalPath) {
+                    outcome.alreadyHandled.append(record)
+                } else {
+                    outcome.failed.append((
+                        record: record,
+                        reason: "该记录已不在隔离区（可能已到期清除或被永久删除），无法还原。"
+                    ))
+                }
             } catch {
                 outcome.failed.append((record: record, reason: error.localizedDescription))
             }

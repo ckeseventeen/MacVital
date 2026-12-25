@@ -33,6 +33,7 @@ public actor QuarantineStore {
     /// Non-nil when the manifest exists but could not be decoded. Latches for
     /// the lifetime of the store and blocks every write.
     private var manifestUnreadable: String?
+    private var manifestBackupPath: String?
 
     public init(root: URL? = nil, retentionDaysProvider: @escaping @Sendable () -> Int) {
         self.init(root: root, retentionDaysProvider: retentionDaysProvider, fileManager: .default)
@@ -114,9 +115,40 @@ public actor QuarantineStore {
             manifestUnreadable = error.localizedDescription
             let backup = manifestURL.deletingLastPathComponent()
                 .appendingPathComponent("manifest.corrupt-\(Int(Date().timeIntervalSince1970)).json")
-            try? FileManager.default.copyItem(at: manifestURL, to: backup)
+            do {
+                if FileManager.default.fileExists(atPath: backup.path) {
+                    try? FileManager.default.removeItem(at: backup)
+                }
+                try FileManager.default.copyItem(at: manifestURL, to: backup)
+                manifestBackupPath = backup.path
+            } catch {
+                manifestBackupPath = nil
+                Log.quarantine.error("could not back up corrupt manifest: \(error.localizedDescription, privacy: .public)")
+            }
             Log.quarantine.error("manifest failed to decode; copied aside, refusing to write: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    public func health() -> QuarantineHealth {
+        loadIfNeeded()
+        if let reason = manifestUnreadable {
+            return .manifestCorrupted(reason: reason, backupPath: manifestBackupPath)
+        }
+        return .healthy
+    }
+
+    /// Re-reads the manifest from disk after manual repair without deleting or
+    /// overwriting any files.
+    @discardableResult
+    public func reloadManifest() -> QuarantineHealth {
+        guard !records.contains(where: { $0.pendingOperation != nil }) else {
+            return health()
+        }
+        loaded = false
+        manifestUnreadable = nil
+        manifestBackupPath = nil
+        records = []
+        return health()
     }
 
     private func persist() throws {

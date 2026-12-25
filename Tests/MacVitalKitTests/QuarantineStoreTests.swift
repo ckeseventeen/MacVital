@@ -402,7 +402,7 @@ final class QuarantineStoreTests: XCTestCase {
         ScanItem(
             path: url.path,
             category: .developerResidue,
-            ruleID: "dev.nodeModules",
+            ruleID: "dev.project.nodeModules",
             kindHint: "测试",
             sizeBytes: 10,
             isDirectory: true
@@ -442,7 +442,7 @@ final class QuarantineStoreTests: XCTestCase {
         do {
             _ = try await store.store(
                 item: folderItem(at: source),
-                decision: .allow("dev.nodeModules", "test"),
+                decision: .allow("dev.project.nodeModules", "test"),
                 assessment: nil
             )
             XCTFail("a move that left the source behind must not report success")
@@ -469,7 +469,7 @@ final class QuarantineStoreTests: XCTestCase {
         )
         let record = try await store.store(
             item: folderItem(at: source),
-            decision: .allow("dev.nodeModules", "test"),
+            decision: .allow("dev.project.nodeModules", "test"),
             assessment: nil
         )
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
@@ -484,6 +484,71 @@ final class QuarantineStoreTests: XCTestCase {
             FileManager.default.fileExists(atPath: URL(fileURLWithPath: record.storedPath).deletingLastPathComponent().path),
             "the partial leftover is cleared with its container"
         )
+    }
+
+    func testCorruptManifestReportsUnhealthyWithBackupAndReloadsAfterRepair() async throws {
+        let root = sandbox.appendingPathComponent("CorruptManifest", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let manifest = root.appendingPathComponent("manifest.json")
+        try Data("{not valid json".utf8).write(to: manifest)
+
+        let store = QuarantineStore(root: root, retentionDays: 7)
+        let health = await store.health()
+        guard case .manifestCorrupted(let reason, let backupPath) = health else {
+            return XCTFail("expected corrupted health, got \(health)")
+        }
+        XCTAssertFalse(reason.isEmpty)
+        let backup = try XCTUnwrap(backupPath)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backup))
+
+        try Data("[]".utf8).write(to: manifest, options: .atomic)
+        let reloaded = await store.reloadManifest()
+        XCTAssertEqual(reloaded, .healthy)
+    }
+
+    func testEmptyManifestReportsUnhealthy() async throws {
+        let root = sandbox.appendingPathComponent("EmptyManifest", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("manifest.json"))
+
+        let store = QuarantineStore(root: root, retentionDays: 7)
+        let health = await store.health()
+        guard case .manifestCorrupted = health else {
+            return XCTFail("expected empty manifest to report corrupted, got \(health)")
+        }
+    }
+
+    func testDaysRemainingAndRemainingDescriptionRoundUp() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        func makeRecord(offset: TimeInterval) -> QuarantineRecord {
+            QuarantineRecord(
+                originalPath: "/tmp/a",
+                storedPath: "/tmp/b",
+                displayName: "a",
+                category: .caches,
+                sizeBytes: 1,
+                purgeAfter: now.addingTimeInterval(offset),
+                ruleID: "cache.userCaches",
+                rationale: "test"
+            )
+        }
+
+        let expired = makeRecord(offset: 0)
+        XCTAssertEqual(expired.daysRemaining(relativeTo: now), 0)
+        XCTAssertEqual(expired.remainingDescription(relativeTo: now), "即将清除")
+
+        let thirtyMinutes = makeRecord(offset: 30 * 60)
+        XCTAssertEqual(thirtyMinutes.daysRemaining(relativeTo: now), 1)
+        XCTAssertEqual(thirtyMinutes.remainingDescription(relativeTo: now), "不到 1 小时后清除")
+
+        let fiveHours = makeRecord(offset: 5 * 3_600)
+        XCTAssertEqual(fiveHours.daysRemaining(relativeTo: now), 1)
+        XCTAssertEqual(fiveHours.remainingDescription(relativeTo: now), "5 小时后清除")
+
+        let thirtySixHours = makeRecord(offset: 36 * 3_600)
+        XCTAssertEqual(thirtySixHours.daysRemaining(relativeTo: now), 2)
+        XCTAssertEqual(thirtySixHours.remainingDescription(relativeTo: now), "2 天后清除")
     }
 }
 

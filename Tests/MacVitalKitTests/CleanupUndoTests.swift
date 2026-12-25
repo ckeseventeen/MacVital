@@ -100,4 +100,16 @@ final class CleanupUndoTests: XCTestCase {
         XCTAssertEqual(outcome.restored.map(\.id), [folderRecord.id, fileRecord.id])
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     }
+
+    func testPurgedRecordIsReportedAsFailureRatherThanAlreadyHandled() async throws {
+        let original = try makeFile("purged.txt")
+        let record = try await quarantine(original)
+        try await coordinator.purge(record)
+
+        let outcome = await coordinator.undo([record])
+
+        XCTAssertTrue(outcome.alreadyHandled.isEmpty)
+        XCTAssertTrue(outcome.restored.isEmpty)
+        XCTAssertEqual(outcome.failed.map(\.record.id), [record.id])
+    }
 }
