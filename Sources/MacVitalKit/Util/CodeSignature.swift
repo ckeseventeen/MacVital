@@ -51,4 +51,27 @@ public enum CodeSignature {
         let certificates = info[kSecCodeInfoCertificates as String] as? [Any]
         return certificates?.isEmpty ?? true
     }
+
+    /// Evaluates a code-signing requirement string against the running process.
+    public static func satisfiesRequirement(_ requirementString: String) -> Bool {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(requirementString as CFString, [], &requirement) == errSecSuccess,
+              let requirement
+        else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+    }
+
+    private static let cachedIsDeveloperIDSigned: Bool = {
+        guard let team = teamIdentifier(), !team.isEmpty else { return false }
+        let requirement = CodeRequirement.developerIDCertificateRequirement(team: team)
+        return satisfiesRequirement(requirement)
+    }()
+
+    /// True only when this binary is signed with an Apple-issued Developer ID
+    /// certificate (not ad-hoc, self-signed, or Apple Development).
+    public static func isDeveloperIDSigned() -> Bool {
+        cachedIsDeveloperIDSigned
+    }
 }
