@@ -71,4 +71,21 @@ final class FileWalkerTests: XCTestCase {
         let deep = try FileWalker.findDirectories(named: ["node_modules"], under: sandbox, maxDepth: 4)
         XCTAssertEqual(deep.count, 1, "depth 4 must reach it")
     }
+
+    func testPermissionDeniedIsRecordedInIssueCollector() throws {
+        try XCTSkipIf(geteuid() == 0, "root ignores POSIX directory read permissions")
+        let locked = sandbox.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        }
+
+        let collector = ScanIssueCollector()
+        let children = FileWalker.children(of: locked, issues: collector)
+        XCTAssertTrue(children.isEmpty)
+        let summary = collector.snapshot()
+        XCTAssertGreaterThanOrEqual(summary.permissionDeniedCount, 1)
+        XCTAssertFalse(summary.permissionDeniedSamples.isEmpty)
+    }
 }

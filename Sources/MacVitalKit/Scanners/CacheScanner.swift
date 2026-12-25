@@ -22,7 +22,7 @@ public struct CacheScanner: Scanner {
             let root = URL(fileURLWithPath: rule.pattern.literalPrefix)
             guard FileWalker.exists(root) else { continue }
 
-            for child in FileWalker.children(of: root) {
+            for child in FileWalker.children(of: root, issues: context.issues) {
                 if Task.isCancelled { throw CancellationError() }
                 let name = child.lastPathComponent
                 guard !RuleCatalog.cacheExclusions.contains(name) else { continue }
@@ -30,14 +30,11 @@ public struct CacheScanner: Scanner {
                 // much better explanations; do not double-count them.
                 guard !isDeveloperCache(name) else { continue }
 
-                guard let measurement = (try? FileWalker.measure(child)),
+                guard let measurement = (try? FileWalker.measure(child, issues: context.issues)),
                       measurement.bytes >= context.options.minimumReportedSize
                 else { continue }
 
-                var owner = OwnerHint(bundleIdentifier: name.contains(".") ? name : nil)
-                if case .installed(let app) = index.match(residueName: name) {
-                    owner.appName = app.name
-                }
+                let owner = Self.ownerHint(forCacheName: name, index: index)
 
                 items.append(ScanItem(
                     path: ProtectedPaths.normalize(child.path),
@@ -55,6 +52,18 @@ public struct CacheScanner: Scanner {
             }
         }
         return items.sorted { $0.sizeBytes > $1.sizeBytes }
+    }
+
+    static func ownerHint(forCacheName name: String, index: InstalledAppIndex) -> OwnerHint {
+        var owner = OwnerHint(bundleIdentifier: name.contains(".") ? name : nil)
+        switch index.match(residueName: name) {
+        case .installed(let app), .nameSimilar(let app):
+            owner.appName = app.name
+            owner.bundleIdentifier = app.bundleIdentifier
+        case .vendorInstalled, .none:
+            break
+        }
+        return owner
     }
 
     private func isDeveloperCache(_ name: String) -> Bool {

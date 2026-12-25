@@ -106,4 +106,23 @@ final class InstalledAppNotResidueTests: XCTestCase {
             "shared containers of installed apps left unattributed: \(unattributed)"
         )
     }
+
+    func testSyntheticInstalledAppAndGroupContainerAreNotResidue() {
+        let index = InstalledAppIndex(apps: [
+            InstalledAppIndex.App(
+                bundleIdentifier: "com.acme.Widget",
+                name: "Acme Widget",
+                path: "/Applications/Acme Widget.app"
+            )
+        ])
+        for name in [
+            "com.acme.Widget",
+            "com.acme.Widget.FinderSync",
+            "group.com.acme.Widget",
+            "ABCDE12345.com.acme.Widget",
+            "Acme Widget",
+        ] {
+            XCTAssertFalse(residueVerdict(for: name, index: index), "\(name) must not be reported as residue")
+        }
+    }
 }

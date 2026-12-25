@@ -115,7 +115,25 @@ public struct DuplicateFileScanner: Scanner {
     /// is past EOF, so the read came back empty and the "head+tail" digest
     /// silently degraded to head-only — throwing away the cheap filter that
     /// keeps the full SHA-256 pass small.
-    fileprivate static let sizeKeys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+    fileprivate static let sizeKeys: [URLResourceKey] = [
+        .isRegularFileKey,
+        .isSymbolicLinkKey,
+        .fileSizeKey,
+        .ubiquitousItemDownloadingStatusKey,
+    ]
+
+    static func shouldSkipDataless(
+        flags: UInt32,
+        downloadingStatus: URLUbiquitousItemDownloadingStatus?
+    ) -> Bool {
+        if downloadingStatus == .notDownloaded { return true }
+        return SIPGuard.hasDatalessFlag(flags)
+    }
+
+    static func isDataless(url: URL, values: URLResourceValues?) -> Bool {
+        if values?.ubiquitousItemDownloadingStatus == .notDownloaded { return true }
+        return SIPGuard.isDataless(at: url.path)
+    }
 
     private func collectCandidates(context: ScanContext) async throws -> [Candidate] {
         var candidates: [Candidate] = []
@@ -129,7 +147,7 @@ public struct DuplicateFileScanner: Scanner {
                 Log.scan.debug("no rule covers \(Log.path(rootPath), privacy: .public); not scanning it")
                 continue
             }
-            guard let cursor = Cursor(root: root, minimumSize: minimumSize) else { continue }
+            guard let cursor = Cursor(root: root, minimumSize: minimumSize, issues: context.issues) else { continue }
 
             // This walk is the longest uninterrupted stretch of the whole scan.
             // Yielding between batches keeps the other scanners in the group
@@ -153,12 +171,17 @@ public struct DuplicateFileScanner: Scanner {
         private let minimumSize: Int64
         private let batchSize = 2_000
 
-        init?(root: URL, minimumSize: Int64) {
+        init?(root: URL, minimumSize: Int64, issues: ScanIssueCollector) {
             guard let enumerator = FileManager.default.enumerator(
                 at: root,
                 includingPropertiesForKeys: DuplicateFileScanner.sizeKeys,
                 options: [.skipsPackageDescendants, .skipsHiddenFiles],
-                errorHandler: { _, _ in true }
+                errorHandler: { failingURL, error in
+                    if FileWalker.isPermissionError(error) {
+                        issues.recordPermissionDenied(at: failingURL)
+                    }
+                    return true
+                }
             ) else { return nil }
             self.enumerator = enumerator
             self.minimumSize = minimumSize
@@ -178,6 +201,7 @@ public struct DuplicateFileScanner: Scanner {
 
                 guard let values = try? url.resourceValues(forKeys: Set(DuplicateFileScanner.sizeKeys)) else { continue }
                 guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                guard !DuplicateFileScanner.isDataless(url: url, values: values) else { continue }
                 let size = Int64(values.fileSize ?? 0)
                 guard size >= minimumSize else { continue }
                 batch.append(Candidate(url: url, size: size))
@@ -313,6 +337,7 @@ public struct DuplicateFileScanner: Scanner {
     // MARK: - Digests
 
     private func sampleDigest(of url: URL, size: Int64) -> String? {
+        guard !SIPGuard.isDataless(at: url.path) else { return nil }
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
 
@@ -332,6 +357,7 @@ public struct DuplicateFileScanner: Scanner {
     }
 
     static func fullDigest(of url: URL) -> String? {
+        guard !SIPGuard.isDataless(at: url.path) else { return nil }
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
 
@@ -357,6 +383,8 @@ public struct DuplicateFileScanner: Scanner {
               let keeperPath = item.duplicateKeeperPath,
               let expectedDigest = item.groupKey,
               item.path != keeperPath,
+              !SIPGuard.isDataless(at: item.path),
+              !SIPGuard.isDataless(at: keeperPath),
               let candidateBefore = FileSnapshot(path: item.path),
               let keeperBefore = FileSnapshot(path: keeperPath),
               candidateBefore.isRegular,

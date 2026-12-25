@@ -16,6 +16,22 @@ public enum FileWalker {
         .isPackageKey,
     ]
 
+    public static func isPermissionError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain,
+           nsError.code == NSFileReadNoPermissionError || nsError.code == NSFileWriteNoPermissionError {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain,
+           nsError.code == Int(EPERM) || nsError.code == Int(EACCES) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isPermissionError(underlying)
+        }
+        return false
+    }
+
     /// Recursive size of a directory, in allocated bytes (what the disk
     /// actually gives back). Symlinks are counted as links, never followed.
     ///
@@ -32,7 +48,7 @@ public enum FileWalker {
     /// that decision belongs — `LargeFileScanner` and `DuplicateFileScanner`
     /// keep the option on their own enumerators, and `EmptyDirectoryScanner`
     /// checks `isPackage` explicitly.
-    public static func measure(_ url: URL) throws -> DirectoryMeasurement {
+    public static func measure(_ url: URL, issues: ScanIssueCollector? = nil) throws -> DirectoryMeasurement {
         var bytes: Int64 = 0
         var count = 0
         var newest: Date?
@@ -42,7 +58,12 @@ public enum FileWalker {
             at: url,
             includingPropertiesForKeys: resourceKeys,
             options: [],
-            errorHandler: { _, _ in true }
+            errorHandler: { failingURL, error in
+                if Self.isPermissionError(error) {
+                    issues?.recordPermissionDenied(at: failingURL)
+                }
+                return true
+            }
         ) else {
             return DirectoryMeasurement(bytes: 0, fileCount: 0, newestModification: nil)
         }
@@ -63,10 +84,10 @@ public enum FileWalker {
     }
 
     /// Size of a single entry — file or directory.
-    public static func size(of url: URL) -> Int64 {
+    public static func size(of url: URL, issues: ScanIssueCollector? = nil) -> Int64 {
         let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey])
         if values?.isDirectory == true {
-            return (try? measure(url).bytes) ?? 0
+            return (try? measure(url, issues: issues).bytes) ?? 0
         }
         return Int64(values?.totalFileAllocatedSize ?? values?.fileAllocatedSize ?? 0)
     }
@@ -78,14 +99,21 @@ public enum FileWalker {
         return (values?.isDirectory ?? false, values?.contentModificationDate, values?.contentAccessDate)
     }
 
-    /// Direct children, sorted, non-recursive. Hidden entries included —
-    /// residue lives in dotfiles as often as not.
-    public static func children(of url: URL) -> [URL] {
-        (try? FileManager.default.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: resourceKeys,
-            options: []
-        )) ?? []
+    /// Direct children, non-recursive. Hidden entries included — residue lives
+    /// in dotfiles as often as not.
+    public static func children(of url: URL, issues: ScanIssueCollector? = nil) -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: resourceKeys,
+                options: []
+            )
+        } catch {
+            if Self.isPermissionError(error) {
+                issues?.recordPermissionDenied(at: url)
+            }
+            return []
+        }
     }
 
     public static func exists(_ url: URL) -> Bool {
@@ -102,7 +130,8 @@ public enum FileWalker {
         named names: Set<String>,
         under root: URL,
         maxDepth: Int,
-        skippingHidden: Bool = true
+        skippingHidden: Bool = true,
+        issues: ScanIssueCollector? = nil
     ) throws -> [URL] {
         var results: [URL] = []
         var queue: [(url: URL, depth: Int)] = [(root, 0)]
@@ -114,7 +143,7 @@ public enum FileWalker {
             // `depth <= maxDepth` here descended one level further than asked.
             guard depth < maxDepth else { continue }
 
-            for child in children(of: current) {
+            for child in children(of: current, issues: issues) {
                 guard let values = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
                       values.isDirectory == true,
                       values.isSymbolicLink != true

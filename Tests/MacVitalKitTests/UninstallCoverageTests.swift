@@ -250,4 +250,17 @@ final class UninstallCoverageTests: XCTestCase {
             )
         }
     }
+
+    func testEmittedRuleIDsCoverAllIdentifierAndPluginLocations() {
+        let emitted = AppUninstallPlanner.emittedRuleIDs
+        for id in ["uninstall.appBundle", "uninstall.rootAppBundle", "uninstall.userAppBundle", "residue.crashReports"] {
+            XCTAssertTrue(emitted.contains(id), "missing \(id)")
+        }
+        for (_, _, ruleID) in AppUninstallPlanner.identifierLocations(home: "~") {
+            XCTAssertTrue(emitted.contains(ruleID), "missing identifier location rule \(ruleID)")
+        }
+        for location in RuleCatalog.pluginLocations {
+            XCTAssertTrue(emitted.contains("residue.plugin.\(location.suffix)"), "missing plugin rule \(location.suffix)")
+        }
+    }
 }

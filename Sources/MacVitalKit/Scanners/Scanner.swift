@@ -41,15 +41,63 @@ public struct ScanOptions: Sendable, Codable, Equatable {
     public static let `default` = ScanOptions()
 }
 
+public struct ScanCoverageSummary: Equatable, Sendable {
+    public var permissionDeniedCount: Int
+    public var permissionDeniedSamples: [String]
+
+    public init(permissionDeniedCount: Int = 0, permissionDeniedSamples: [String] = []) {
+        self.permissionDeniedCount = permissionDeniedCount
+        self.permissionDeniedSamples = permissionDeniedSamples
+    }
+}
+
+/// Thread-safe collector recording unreadable directories encountered during a
+/// scan so the UI can distinguish "permission denied" from "nothing found".
+public final class ScanIssueCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var permissionDeniedCount = 0
+    private var samples: [String] = []
+    private var sampleSet = Set<String>()
+    private let maxSamples = 5
+
+    public init() {}
+
+    public func recordPermissionDenied(at url: URL) {
+        let abbreviated = PathRedaction.abbreviate(url.path)
+        lock.lock()
+        permissionDeniedCount += 1
+        if samples.count < maxSamples, sampleSet.insert(abbreviated).inserted {
+            samples.append(abbreviated)
+        }
+        lock.unlock()
+    }
+
+    public func snapshot() -> ScanCoverageSummary {
+        lock.lock()
+        defer { lock.unlock() }
+        return ScanCoverageSummary(
+            permissionDeniedCount: permissionDeniedCount,
+            permissionDeniedSamples: samples
+        )
+    }
+}
+
 public struct ScanContext: Sendable {
     public let rules: RuleIndex
     public let options: ScanOptions
     public let home: String
+    public let issues: ScanIssueCollector
 
-    public init(rules: RuleIndex, options: ScanOptions = .default, home: String = PathRedaction.home) {
+    public init(
+        rules: RuleIndex,
+        options: ScanOptions = .default,
+        home: String = PathRedaction.home,
+        issues: ScanIssueCollector = ScanIssueCollector()
+    ) {
         self.rules = rules
         self.options = options
         self.home = home
+        self.issues = issues
     }
 }
 

@@ -23,6 +23,10 @@ public enum PackageOwnership {
 
     /// Package identifiers that claim this path, most specific first.
     public static func owningPackages(of path: String) -> [String] {
+        owningPackages(of: path, query: Self.query)
+    }
+
+    static func owningPackages(of path: String, query: (String) -> [String]) -> [String] {
         if let cached = cache.value(for: path) { return cached }
         let result = query(path)
         cache.store(result, for: path)
@@ -36,7 +40,20 @@ public enum PackageOwnership {
     /// installed by a package too, and that is exactly what makes it residue
     /// once the app is gone.
     public static func isSystemProvided(_ path: String) -> Bool {
-        owningPackages(of: path).contains { $0.hasPrefix("com.apple.") }
+        containsApplePackage(owningPackages(of: path))
+    }
+
+    static func containsApplePackage(_ packages: [String]) -> Bool {
+        packages.contains { $0.hasPrefix("com.apple.") }
+    }
+
+    static func parsePackageIdentifiers(from output: String) -> [String] {
+        output
+            .split(separator: "\n")
+            .compactMap { line in
+                guard line.hasPrefix("pkgid: ") else { return nil }
+                return String(line.dropFirst("pkgid: ".count)).trimmingCharacters(in: .whitespaces)
+            }
     }
 
     // MARK: - Query
@@ -61,12 +78,7 @@ public enum PackageOwnership {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 
-        return String(decoding: data, as: UTF8.self)
-            .split(separator: "\n")
-            .compactMap { line in
-                guard line.hasPrefix("pkgid: ") else { return nil }
-                return String(line.dropFirst("pkgid: ".count)).trimmingCharacters(in: .whitespaces)
-            }
+        return parsePackageIdentifiers(from: String(decoding: data, as: UTF8.self))
     }
 
     // MARK: - Cache

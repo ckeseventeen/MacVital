@@ -47,6 +47,27 @@ public struct RuleEngine: Sendable {
         self.selfProtectedPrefixes = selfProtectedPrefixes.map(ProtectedPaths.normalize)
     }
 
+    /// Standard self-protection list covering the quarantine store, PureMark's
+    /// Application Support folder (manifest, history, whiteboard), and the app
+    /// bundle itself when running from a `.app`.
+    public static func defaultSelfProtectedPrefixes(
+        quarantineRoot: String,
+        appBundlePath: String? = (Bundle.main.bundleIdentifier == HelperConstants.appBundleIdentifier
+            && Bundle.main.bundleURL.pathExtension == "app") ? Bundle.main.bundleURL.path : nil,
+        supportDirectory: String? = "\(PathRedaction.home)/Library/Application Support/MacVital"
+    ) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for raw in [quarantineRoot, supportDirectory, appBundlePath].compactMap({ $0 }) {
+            guard !raw.isEmpty else { continue }
+            let normalized = ProtectedPaths.normalize(raw)
+            if seen.insert(normalized).inserted {
+                result.append(normalized)
+            }
+        }
+        return result
+    }
+
     public func evaluate(_ item: ScanItem) -> RuleDecision {
         // 1. The rule must exist. An item referencing an unknown rule is a bug
         //    in a scanner, and the safe response to a bug is to refuse.
@@ -184,7 +205,7 @@ public struct RuleEngine: Sendable {
         //    question is whether it needs root — and whether root is reachable.
         //
         //    Only `requiresPrivilege` rules may route here, and that is not a
-        //    stylistic choice: `HelperService.validatedRulePath`
+        //    stylistic choice: `HelperPolicy.validateRulePath`
         //    accepts a path only when a `requiresPrivilege` rule in the shared
         //    catalog matches it. Sending anything else to the helper produces a
         //    guaranteed "没有匹配的特权清理规则" — a button that fails every
@@ -199,8 +220,8 @@ public struct RuleEngine: Sendable {
             // "可回收" total counted them too.
             guard privilegedRemovalPossible else {
                 return .deny(rule.id, .privilegedHelperUnavailable,
-                             "位于系统目录，需要特权助手。当前构建是自签名的，无法使用助手"
-                             + "（需要 Developer ID 证书签名的构建）。请在访达中手动处理。")
+                             "位于系统目录，需要特权助手。当前构建未使用 Developer ID 证书签名，无法使用助手"
+                             + "（需要 Developer ID 签名的构建）。请在访达中手动处理。")
             }
             return .privileged(rule.id, rule.rationale + "（需要管理员授权）")
         }
@@ -251,8 +272,8 @@ public struct RuleEngine: Sendable {
             let owner = uid == 0 ? "root（管理员）" : "另一个用户（uid \(uid)）"
             let base = "\(path) 属于 \(owner)，是安装器以管理员身份装上去的，当前用户动不了它。"
             return privileged
-                ? base + "移除它需要特权助手，而当前构建是自签名的，用不了助手"
-                       + "（需要 Developer ID 证书签名的构建）。也可以在访达里把它拖进废纸篓，"
+                ? base + "移除它需要特权助手，而当前构建未使用 Developer ID 证书签名，用不了助手"
+                       + "（需要 Developer ID 签名的构建）。也可以在访达里把它拖进废纸篓，"
                        + "系统会向你要一次密码。"
                 : base + "在访达里把它拖进废纸篓即可，系统会向你要一次密码。"
         }

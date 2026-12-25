@@ -15,11 +15,25 @@ public enum SIPGuard {
     private static let SF_IMMUTABLE: UInt32 = 0x0002_0000
     private static let SF_RESTRICTED: UInt32 = 0x0008_0000 // the SIP bit
     private static let UF_DATAVAULT: UInt32 = 0x0000_0080
+    private static let SF_DATALESS: UInt32 = 0x4000_0000 // iCloud/cloud placeholder
 
     public enum Flag: Sendable {
         case restricted
         case immutable
         case dataVault
+    }
+
+    static func hasDatalessFlag(_ flags: UInt32) -> Bool {
+        flags & SF_DATALESS != 0
+    }
+
+    /// True when the entry is a dataless cloud placeholder (e.g. evicted iCloud
+    /// Drive file) whose contents are not stored locally. Reading it would
+    /// trigger a network download.
+    public static func isDataless(at path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        return hasDatalessFlag(UInt32(info.st_flags))
     }
 
     /// Returns the blocking flag, if any. `nil` means the flags are clear —

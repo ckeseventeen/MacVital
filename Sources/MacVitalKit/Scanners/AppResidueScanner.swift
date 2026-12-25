@@ -63,7 +63,7 @@ public struct AppResidueScanner: Scanner {
                 continue
             }
 
-            for child in FileWalker.children(of: root) {
+            for child in FileWalker.children(of: root, issues: context.issues) {
                 if Task.isCancelled { throw CancellationError() }
                 let normalized = ProtectedPaths.normalize(child.path)
                 guard rule.pattern.matches(normalized) else { continue }
@@ -76,7 +76,7 @@ public struct AppResidueScanner: Scanner {
                 }
 
                 let match = index.match(residueName: name)
-                guard let item = makeItem(url: child, rule: rule, match: match, index: index) else { continue }
+                guard let item = makeItem(url: child, rule: rule, match: match, index: index, issues: context.issues) else { continue }
                 items.append(item)
             }
         }
@@ -160,7 +160,8 @@ public struct AppResidueScanner: Scanner {
         url: URL,
         rule: CleanupRule,
         match: InstalledAppIndex.Match,
-        index: InstalledAppIndex
+        index: InstalledAppIndex,
+        issues: ScanIssueCollector
     ) -> ScanItem? {
         // An installed app's files are not residue. Stop here.
         if case .installed = match { return nil }
@@ -208,8 +209,8 @@ public struct AppResidueScanner: Scanner {
         }
 
         let attributes = FileWalker.attributes(of: url)
-        let measurement = attributes.isDirectory ? (try? FileWalker.measure(url)) : nil
-        let bytes = measurement?.bytes ?? FileWalker.size(of: url)
+        let measurement = attributes.isDirectory ? (try? FileWalker.measure(url, issues: issues)) : nil
+        let bytes = measurement?.bytes ?? FileWalker.size(of: url, issues: issues)
         guard bytes > 0 else { return nil }
 
         let token = InstalledAppIndex.identifierToken(from: url.lastPathComponent)

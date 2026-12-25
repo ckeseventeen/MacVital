@@ -186,4 +186,17 @@ final class DuplicateIdentityTests: XCTestCase {
         )
         XCTAssertFalse(DuplicateFileScanner.isStillDuplicate(item))
     }
+
+    func testRegularFileIsNotDataless() throws {
+        let file = sandbox.appendingPathComponent("local.bin")
+        try Data("hello".utf8).write(to: file)
+        XCTAssertFalse(SIPGuard.isDataless(at: file.path))
+    }
+
+    func testShouldSkipDatalessDetectsFlagAndCloudStatus() {
+        XCTAssertTrue(DuplicateFileScanner.shouldSkipDataless(flags: 0x4000_0000, downloadingStatus: nil))
+        XCTAssertTrue(DuplicateFileScanner.shouldSkipDataless(flags: 0, downloadingStatus: .notDownloaded))
+        XCTAssertFalse(DuplicateFileScanner.shouldSkipDataless(flags: 0, downloadingStatus: .current))
+        XCTAssertFalse(DuplicateFileScanner.shouldSkipDataless(flags: 0, downloadingStatus: nil))
+    }
 }

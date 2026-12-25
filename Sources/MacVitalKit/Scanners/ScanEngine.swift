@@ -62,16 +62,20 @@ public struct ScanEngine: Sendable {
     private let rules: RuleIndex
     private let advisor: AIAdvisor
     private let quarantineRoot: String
+    private let selfProtectedPrefixes: [String]
 
     public init(
         rules: RuleIndex = RuleIndex(),
         advisor: AIAdvisor = CompositeAdvisor(primary: nil),
         quarantineRoot: String,
+        selfProtectedPrefixes: [String]? = nil,
         scanners: [Scanner]? = nil
     ) {
         self.rules = rules
         self.advisor = advisor
         self.quarantineRoot = quarantineRoot
+        self.selfProtectedPrefixes = selfProtectedPrefixes
+            ?? RuleEngine.defaultSelfProtectedPrefixes(quarantineRoot: quarantineRoot)
         // Declaration order is also precedence order: when two scanners produce
         // the same path, the earlier one wins (see `scan`). The duplicate
         // scanner sits ahead of the large-file scanner deliberately — both walk
@@ -152,7 +156,7 @@ public struct ScanEngine: Sendable {
         let engine = RuleEngine(
             rules: rules,
             processIndex: RunningProcessIndex.snapshot(),
-            selfProtectedPrefixes: [quarantineRoot]
+            selfProtectedPrefixes: selfProtectedPrefixes
         )
 
         var findings = items.map { Finding(item: $0, decision: engine.evaluate($0)) }
@@ -177,12 +181,21 @@ public struct ScanEngine: Sendable {
         findings.sort { $0.rank > $1.rank }
         let selection = CleanPlanBuilder.defaultSelection(for: findings, rules: rules)
 
+        var warnings = failures.keys.sorted().compactMap { failures[$0] }
+        let coverage = context.issues.snapshot()
+        if coverage.permissionDeniedCount > 0 {
+            let sampleSuffix = coverage.permissionDeniedSamples.isEmpty
+                ? ""
+                : "（例如：\(coverage.permissionDeniedSamples.joined(separator: "、"))）"
+            warnings.append("有 \(coverage.permissionDeniedCount) 个目录因权限不足被跳过\(sampleSuffix)。请确认已授予「完整磁盘访问权限」并重启 PureMark。")
+        }
+
         return ScanResult(
             findings: findings,
             defaultSelection: selection,
             duration: Date().timeIntervalSince(start),
             deniedCount: deniedCount,
-            warnings: failures.keys.sorted().compactMap { failures[$0] }
+            warnings: warnings
         )
     }
 

@@ -44,7 +44,12 @@ public struct LargeFileScanner: Scanner {
             at: root,
             includingPropertiesForKeys: keys,
             options: [.skipsPackageDescendants],
-            errorHandler: { _, _ in true }
+            errorHandler: { failingURL, error in
+                if FileWalker.isPermissionError(error) {
+                    context.issues.recordPermissionDenied(at: failingURL)
+                }
+                return true
+            }
         ) else { return [] }
 
         var items: [ScanItem] = []

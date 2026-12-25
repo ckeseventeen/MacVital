@@ -23,9 +23,14 @@ final class DeleteDenyACLTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        // Strip the ACL first, or the sandbox itself cannot be torn down.
-        for url in (try? FileManager.default.contentsOfDirectory(at: sandbox, includingPropertiesForKeys: nil)) ?? [] {
-            Self.removeACL(at: url)
+        // Strip ACLs and restore write permissions recursively before removing.
+        Self.run(["-RN", sandbox.path])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sandbox.path)
+        if let enumerator = FileManager.default.enumerator(atPath: sandbox.path) {
+            for case let relative as String in enumerator {
+                let child = sandbox.appendingPathComponent(relative)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: child.path)
+            }
         }
         try? FileManager.default.removeItem(at: sandbox)
     }
@@ -70,6 +75,7 @@ final class DeleteDenyACLTests: XCTestCase {
     func testDenyDeleteACLIsDetected() throws {
         let guarded = try makeDirectory("guarded")
         try XCTSkipUnless(Self.denyDelete(at: guarded), "could not set an ACL in this environment")
+        addTeardownBlock { Self.removeACL(at: guarded) }
 
         XCTAssertTrue(SIPGuard.hasDeleteDenyACL(at: guarded.path))
     }
@@ -82,9 +88,9 @@ final class DeleteDenyACLTests: XCTestCase {
         let child = parent.appendingPathComponent("Spelling", isDirectory: true)
         try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
         try XCTSkipUnless(Self.denyDelete(at: child), "could not set an ACL in this environment")
+        addTeardownBlock { Self.removeACL(at: child) }
 
         XCTAssertTrue(SIPGuard.hasDeleteDenyACL(at: parent.path))
-        addTeardownBlock { Self.removeACL(at: child) }
     }
 
     /// The check has to agree with reality: if it says the ACL is there, the
@@ -92,6 +98,7 @@ final class DeleteDenyACLTests: XCTestCase {
     func testDetectionMatchesWhatTheFilesystemDoes() throws {
         let guarded = try makeDirectory("guarded")
         try XCTSkipUnless(Self.denyDelete(at: guarded), "could not set an ACL in this environment")
+        addTeardownBlock { Self.removeACL(at: guarded) }
 
         XCTAssertTrue(SIPGuard.hasDeleteDenyACL(at: guarded.path))
         XCTAssertThrowsError(try FileManager.default.removeItem(at: guarded),
@@ -171,6 +178,9 @@ extension DeleteDenyACLTests {
     /// or a false alarm.
     func testUnwritableDirectoryActuallyBlocksRemoval() throws {
         let (root, blocked) = try makeNestedUnwritable()
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: blocked.path)
+        }
 
         XCTAssertNotNil(SIPGuard.removalBlocker(at: root.path))
         XCTAssertThrowsError(try FileManager.default.removeItem(at: root))

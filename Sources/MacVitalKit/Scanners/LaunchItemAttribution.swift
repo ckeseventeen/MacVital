@@ -183,8 +183,12 @@ public enum LaunchItemAttribution {
     /// parses to answer a question whose inputs did not change. Same shape as
     /// `RunningProcessIndex.occupiedPrefixes`, for the same reason.
     private static let liveTargetPrefixes = Memoized {
+        liveTargetPrefixes(in: launchItemDirectories)
+    }
+
+    static func liveTargetPrefixes(in directories: [String]) -> Set<String> {
         var prefixes = Set<String>()
-        for directory in launchItemDirectories {
+        for directory in directories {
             for child in FileWalker.children(of: URL(fileURLWithPath: directory))
             where child.pathExtension == "plist" {
                 guard let program = program(atPlist: child.path) else { continue }
