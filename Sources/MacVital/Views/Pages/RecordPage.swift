@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import CoreImage
 import MacVitalKit
 
 /// Recording and LAN broadcast. Both are ScreenCaptureKit sessions, so they
@@ -13,6 +14,7 @@ struct RecordPage: View {
     @State private var savedTo: URL?
     @State private var elapsed: TimeInterval = 0
 
+    @MainActor private static let qrContext = CIContext()
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -26,6 +28,15 @@ struct RecordPage: View {
             .padding(.vertical, Theme.Metric.pagePaddingV)
         }
         .navigationSubtitle(subtitle)
+        .onAppear {
+            recorder.refreshDisplays()
+            live.refreshDisplays()
+            live.refreshInterfaces()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            recorder.refreshDisplays()
+            live.refreshDisplays()
+        }
         .onReceive(ticker) { _ in
             if case .recording(let since) = recorder.state {
                 elapsed = Date().timeIntervalSince(since)
@@ -92,6 +103,20 @@ struct RecordPage: View {
 
                 if !recorder.state.isBusy {
                     HStack(spacing: 22) {
+                        if recorder.availableDisplays.count > 1 {
+                            HStack(spacing: 10) {
+                                Text("显示器")
+                                    .font(.body)
+                                    .foregroundStyle(Theme.secondaryLabel)
+                                Picker("", selection: Bindable(recorder).selectedDisplayID) {
+                                    ForEach(recorder.availableDisplays) { display in
+                                        Text(display.title).tag(Optional(display.id))
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(maxWidth: 220)
+                            }
+                        }
                         HStack(spacing: 10) {
                             Text("帧率")
                                 .font(.body)
@@ -175,67 +200,120 @@ struct RecordPage: View {
                 }
 
                 if live.isBroadcasting {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("在其他设备的浏览器里打开")
-                            .font(.callout)
-                            .foregroundStyle(Theme.secondaryLabel)
-                        ForEach(live.addresses, id: \.self) { address in
-                            HStack(spacing: 10) {
-                                // The URL carries the session token — see
-                                // `LiveBroadcaster.viewerURL`. Building it by
-                                // hand here would hand out a link that 404s.
-                                Text(live.viewerURL(for: address))
-                                    .font(.system(size: 15, weight: .medium, design: .monospaced))
-                                    .textSelection(.enabled)
-                                    .foregroundStyle(Theme.accent)
-                                Button {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(live.viewerURL(for: address), forType: .string)
-                                } label: {
-                                    Image(systemName: "doc.on.doc")
+                    HStack(alignment: .top, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("在其他设备的浏览器里打开")
+                                .font(.callout)
+                                .foregroundStyle(Theme.secondaryLabel)
+                            ForEach(live.addresses, id: \.self) { address in
+                                HStack(spacing: 10) {
+                                    // The URL carries the session token — see
+                                    // `LiveBroadcaster.viewerURL`. Building it by
+                                    // hand here would hand out a link that 404s.
+                                    Text(live.viewerURL(for: address))
+                                        .font(.system(size: 15, weight: .medium, design: .monospaced))
+                                        .textSelection(.enabled)
+                                        .foregroundStyle(Theme.accent)
+                                    Button {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(live.viewerURL(for: address), forType: .string)
+                                    } label: {
+                                        Image(systemName: "doc.on.doc")
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("拷贝链接")
+                                    Spacer(minLength: 0)
                                 }
-                                .buttonStyle(.plain)
-                                .help("拷贝链接")
-                                Spacer(minLength: 0)
+                            }
+                            if live.addresses.isEmpty {
+                                Text("没有检测到局域网地址，可能未连接网络。")
+                                    .font(.callout)
+                                    .foregroundStyle(Theme.junk)
                             }
                         }
-                        if live.addresses.isEmpty {
-                            Text("没有检测到局域网地址，可能未连接网络。")
-                                .font(.callout)
-                                .foregroundStyle(Theme.junk)
+                        if let primaryURL = live.url, let qr = Self.qrCodeImage(from: primaryURL) {
+                            Image(nsImage: qr)
+                                .interpolation(.none)
+                                .resizable()
+                                .frame(width: 96, height: 96)
+                                .padding(6)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
+                                .help("扫码在移动设备上打开")
                         }
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .well()
                 } else {
-                    HStack(spacing: 22) {
-                        HStack(spacing: 10) {
-                            Text("帧率")
-                                .font(.body)
-                                .foregroundStyle(Theme.secondaryLabel)
-                            Picker("", selection: Bindable(live).frameRate) {
-                                Text("8").tag(8)
-                                Text("12").tag(12)
-                                Text("20").tag(20)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 22) {
+                            if live.availableDisplays.count > 1 {
+                                HStack(spacing: 10) {
+                                    Text("显示器")
+                                        .font(.body)
+                                        .foregroundStyle(Theme.secondaryLabel)
+                                    Picker("", selection: Bindable(live).selectedDisplayID) {
+                                        ForEach(live.availableDisplays) { display in
+                                            Text(display.title).tag(Optional(display.id))
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(maxWidth: 220)
+                                }
                             }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .frame(width: 150)
+                            HStack(spacing: 10) {
+                                Text("网卡")
+                                    .font(.body)
+                                    .foregroundStyle(Theme.secondaryLabel)
+                                Picker("", selection: Bindable(live).selectedInterfaceAddress) {
+                                    if live.availableInterfaces.isEmpty {
+                                        Text("未检测到局域网网卡").tag("")
+                                    }
+                                    ForEach(live.availableInterfaces) { iface in
+                                        Text(iface.title).tag(iface.address)
+                                    }
+                                    Text("所有网卡").tag(LiveBroadcaster.allInterfacesSelection)
+                                }
+                                .labelsHidden()
+                                .frame(maxWidth: 220)
+                            }
+                            Button {
+                                live.refreshInterfaces()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.plain)
+                            .help("刷新网卡列表")
+                            Spacer(minLength: 0)
                         }
-                        HStack(spacing: 10) {
-                            Text("画质")
-                                .font(.body)
-                                .foregroundStyle(Theme.secondaryLabel)
-                            Slider(value: Bindable(live).quality, in: 0.3...0.9)
-                                .frame(width: 130)
+                        HStack(spacing: 22) {
+                            HStack(spacing: 10) {
+                                Text("帧率")
+                                    .font(.body)
+                                    .foregroundStyle(Theme.secondaryLabel)
+                                Picker("", selection: Bindable(live).frameRate) {
+                                    Text("8").tag(8)
+                                    Text("12").tag(12)
+                                    Text("20").tag(20)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(width: 150)
+                            }
+                            HStack(spacing: 10) {
+                                Text("画质")
+                                    .font(.body)
+                                    .foregroundStyle(Theme.secondaryLabel)
+                                Slider(value: Bindable(live).quality, in: 0.3...0.9)
+                                    .frame(width: 130)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
                     }
                 }
 
                 Label(
-                    "这是局域网直播（MJPEG over HTTP），不是推流到 Twitch / YouTube / B 站——那需要 RTMP，macOS 没有对应框架。首次开启时系统防火墙可能会询问是否允许接入连接。",
+                    "局域网直播采用明文 HTTP（MJPEG），仅建议在可信网络中使用；链接中的随机口令会在停止直播后立即失效。此功能不是推流到 Twitch / YouTube / B 站——那需要 RTMP，macOS 没有对应框架。首次开启时系统防火墙可能会询问是否允许接入连接。",
                     systemImage: "info.circle"
                 )
                 .font(.callout)
@@ -254,5 +332,18 @@ struct RecordPage: View {
     private static func clock(_ seconds: TimeInterval) -> String {
         let total = Int(seconds.rounded())
         return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    @MainActor
+    private static func qrCodeImage(from string: String) -> NSImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator"),
+              let data = string.data(using: .utf8)
+        else { return nil }
+        filter.setValue(data, forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cgImage = qrContext.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: scaled.extent.width, height: scaled.extent.height))
     }
 }

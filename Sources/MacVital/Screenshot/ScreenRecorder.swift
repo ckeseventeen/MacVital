@@ -38,6 +38,8 @@ final class ScreenRecorder: NSObject {
     var frameRate: Int = 30
     /// Whether to keep the cursor in the recording.
     var showsCursor: Bool = true
+    var selectedDisplayID: CGDirectDisplayID?
+    private(set) var availableDisplays: [ScreenDisplayOption] = []
 
     private var stream: SCStream?
     /// Owns the writer and receives frames directly on `sampleQueue`.
@@ -51,6 +53,16 @@ final class ScreenRecorder: NSObject {
     override init() {
         super.init()
         Self.pruneStaleFiles(in: recordingsDirectory)
+        refreshDisplays()
+    }
+
+    func refreshDisplays() {
+        let displays = ScreenDisplayOption.current()
+        availableDisplays = displays
+        if let selected = selectedDisplayID, displays.contains(where: { $0.id == selected }) {
+            return
+        }
+        selectedDisplayID = displays.first?.id
     }
 
     // MARK: - Start
@@ -62,7 +74,10 @@ final class ScreenRecorder: NSObject {
 
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first else {
+            let display = selectedDisplayID.flatMap { targetID in
+                content.displays.first { $0.displayID == targetID }
+            } ?? content.displays.first
+            guard let display else {
                 throw RecorderError.noDisplay
             }
 
@@ -235,7 +250,7 @@ final class ScreenRecorder: NSObject {
         let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
         for file in FileWalker.children(of: directory) {
             let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if modified.map({ $0 < cutoff }) ?? true {
+            if let modified, modified < cutoff {
                 try? FileManager.default.removeItem(at: file)
             }
         }

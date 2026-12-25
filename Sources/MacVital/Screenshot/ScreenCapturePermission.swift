@@ -60,3 +60,30 @@ enum ScreenCapturePermission {
         }
     }
 }
+
+struct ScreenDisplayOption: Identifiable, Equatable, Sendable {
+    let id: CGDirectDisplayID
+    let title: String
+    let width: Int
+    let height: Int
+
+    @MainActor
+    static func current() -> [ScreenDisplayOption] {
+        NSScreen.screens.enumerated().compactMap { index, screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                return nil
+            }
+            let id = CGDirectDisplayID(number.uint32Value)
+            let name = screen.localizedName.isEmpty ? "显示器 \(index + 1)" : screen.localizedName
+            let size = screen.frame.size
+            let width = max(Int(size.width.rounded()), 0)
+            let height = max(Int(size.height.rounded()), 0)
+            return ScreenDisplayOption(
+                id: id,
+                title: "\(name)（\(width)×\(height)）",
+                width: width,
+                height: height
+            )
+        }
+    }
+}

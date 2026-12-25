@@ -101,4 +101,38 @@ final class BroadcastRouteTests: XCTestCase {
         XCTAssertFalse(BroadcastRoute.tokenAlphabet.contains(where: { "ilou".contains($0) }))
         XCTAssertGreaterThan(Set(tokens).count, 190, "tokens must not repeat in any practical sense")
     }
+
+    func testLFOnlyRequestLineIsAccepted() {
+        XCTAssertEqual(BroadcastRoute.parse(request: "GET /a1b2c3d4 HTTP/1.1\nHost: x\n\n", token: token), .page)
+        XCTAssertEqual(BroadcastRoute.parse(request: "GET /a1b2c3d4/stream HTTP/1.1\n", token: token), .stream)
+        XCTAssertEqual(BroadcastRoute.parse(request: "\nGET /a1b2c3d4 HTTP/1.1\n", token: token), .reject)
+    }
+
+    func testRateLimiterBlocksAfterRepeatedFailuresAndClearsOnSuccessOrExpiry() {
+        var limiter = BroadcastRateLimiter(maxFailures: 3, window: 60, blockDuration: 60)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        limiter.recordFailure("10.0.0.1", now: t0)
+        limiter.recordFailure("10.0.0.1", now: t0.addingTimeInterval(1))
+        XCTAssertFalse(limiter.isBlocked("10.0.0.1", now: t0.addingTimeInterval(2)))
+
+        limiter.recordFailure("10.0.0.1", now: t0.addingTimeInterval(2))
+        XCTAssertTrue(limiter.isBlocked("10.0.0.1", now: t0.addingTimeInterval(3)))
+        XCTAssertFalse(limiter.isBlocked("10.0.0.2", now: t0.addingTimeInterval(3)))
+
+        XCTAssertFalse(limiter.isBlocked("10.0.0.1", now: t0.addingTimeInterval(63)))
+
+        limiter.recordFailure("10.0.0.3", now: t0)
+        limiter.recordFailure("10.0.0.3", now: t0)
+        limiter.recordSuccess("10.0.0.3")
+        limiter.recordFailure("10.0.0.3", now: t0.addingTimeInterval(1))
+        XCTAssertFalse(limiter.isBlocked("10.0.0.3", now: t0.addingTimeInterval(2)))
+
+        limiter.recordFailure("10.0.0.4", now: t0)
+        limiter.recordFailure("10.0.0.4", now: t0)
+        limiter.recordFailure("10.0.0.4", now: t0)
+        XCTAssertTrue(limiter.isBlocked("10.0.0.4", now: t0.addingTimeInterval(1)))
+        limiter.reset()
+        XCTAssertFalse(limiter.isBlocked("10.0.0.4", now: t0.addingTimeInterval(1)))
+    }
 }

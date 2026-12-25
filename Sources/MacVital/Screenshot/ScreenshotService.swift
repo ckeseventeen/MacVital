@@ -193,7 +193,7 @@ final class ScreenshotService {
         let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
         for file in FileWalker.children(of: directory) {
             let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if modified.map({ $0 < cutoff }) ?? true {
+            if let modified, modified < cutoff {
                 try? FileManager.default.removeItem(at: file)
             }
         }

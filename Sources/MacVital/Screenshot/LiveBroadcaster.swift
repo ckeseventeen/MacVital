@@ -24,11 +24,26 @@ import ScreenCaptureKit
 @Observable
 final class LiveBroadcaster: NSObject {
 
+    struct NetworkInterface: Identifiable, Equatable, Sendable {
+        let name: String
+        let address: String
+        var id: String { "\(name):\(address)" }
+        var title: String { "\(name)（\(address)）" }
+    }
+
+    static let allInterfacesSelection = "__all__"
+
     private(set) var isBroadcasting = false
     private(set) var isStarting = false
     private var generation = 0
     private(set) var viewerCount = 0
     private(set) var addresses: [String] = []
+    private(set) var availableInterfaces: [NetworkInterface] = []
+    /// Empty selects the first active LAN interface; `allInterfacesSelection`
+    /// explicitly binds every interface.
+    var selectedInterfaceAddress: String = ""
+    var selectedDisplayID: CGDirectDisplayID?
+    private(set) var availableDisplays: [ScreenDisplayOption] = []
     var errorMessage: String?
     /// Lower is smoother, higher costs bandwidth. Screen content tolerates a
     /// low rate far better than video does.
@@ -52,6 +67,7 @@ final class LiveBroadcaster: NSObject {
     /// they can still be cancelled on stop and bounded against slow-client
     /// file-descriptor exhaustion.
     private var pendingConnections: [ObjectIdentifier: NWConnection] = [:]
+    private var rateLimiter = BroadcastRateLimiter()
     private var encoder: FrameEncoder?
     private var latestJPEG: Data?
     /// Frames are encoded off the main actor and published back asynchronously,
@@ -61,17 +77,41 @@ final class LiveBroadcaster: NSObject {
 
     /// An unguessable path component, regenerated for every broadcast.
     ///
-    /// The server binds every interface, so without this anyone who port-scans
-    /// the network gets a live view of the screen — a conference-room LAN is
-    /// not a trusted network, and a URL is the only thing a viewer needs. This
-    /// is not authentication (there is no account to authenticate), it is the
-    /// capability model a share link uses: knowing the URL is the permission,
-    /// and the URL stops working when the broadcast stops.
+    /// Defaults to binding the selected LAN interface rather than every
+    /// interface, and still requires a per-session token because a shared Wi-Fi
+    /// network is not trusted. Knowing the URL is the permission, and the URL
+    /// stops working as soon as the broadcast stops.
     private var sessionToken = ""
 
     private static let boundary = "macvitalframe"
     private static let maximumConnections = 32
     private static let requestTimeout: TimeInterval = 5
+
+    override init() {
+        super.init()
+        refreshInterfaces()
+        refreshDisplays()
+    }
+
+    func refreshInterfaces() {
+        let interfaces = Self.localInterfaces()
+        availableInterfaces = interfaces
+        if selectedInterfaceAddress == Self.allInterfacesSelection { return }
+        if !selectedInterfaceAddress.isEmpty,
+           interfaces.contains(where: { $0.address == selectedInterfaceAddress }) {
+            return
+        }
+        selectedInterfaceAddress = interfaces.first?.address ?? ""
+    }
+
+    func refreshDisplays() {
+        let displays = ScreenDisplayOption.current()
+        availableDisplays = displays
+        if let selected = selectedDisplayID, displays.contains(where: { $0.id == selected }) {
+            return
+        }
+        selectedDisplayID = displays.first?.id
+    }
 
     /// The address to read off the screen and type on another device.
     func viewerURL(for address: String) -> String {
@@ -94,11 +134,25 @@ final class LiveBroadcaster: NSObject {
         errorMessage = nil
         defer { if generation == session { isStarting = false } }
         do {
+            refreshInterfaces()
+            let bindAddress: String?
+            let activeAddresses: [String]
+            if selectedInterfaceAddress == Self.allInterfacesSelection {
+                bindAddress = nil
+                activeAddresses = availableInterfaces.map(\.address)
+            } else {
+                let target = availableInterfaces.first { $0.address == selectedInterfaceAddress }
+                    ?? availableInterfaces.first
+                guard let target else { throw BroadcastError.noNetworkInterface }
+                bindAddress = target.address
+                activeAddresses = [target.address]
+            }
+
             sessionToken = BroadcastRoute.makeToken()
-            try startServer(session: session)
+            try startServer(bindAddress: bindAddress, session: session)
             try await startCapture(excluding: ownWindow, session: session)
             guard generation == session else { return }
-            addresses = Self.localAddresses()
+            addresses = activeAddresses
             isBroadcasting = true
         } catch {
             guard generation == session else { return }
@@ -116,6 +170,7 @@ final class LiveBroadcaster: NSObject {
         pendingConnections.removeAll()
         for client in clients.values { client.connection.cancel() }
         clients.removeAll()
+        rateLimiter.reset()
         viewerCount = 0
 
         let stream = self.stream
@@ -134,10 +189,22 @@ final class LiveBroadcaster: NSObject {
 
     // MARK: - Server
 
-    private func startServer(session: Int) throws {
+    private func startServer(bindAddress: String?, session: Int) throws {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
-        let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: port)!)
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            throw BroadcastError.invalidInterfaceAddress("\(port)")
+        }
+        let listener: NWListener
+        if let bindAddress {
+            guard let ipv4 = IPv4Address(bindAddress) else {
+                throw BroadcastError.invalidInterfaceAddress(bindAddress)
+            }
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(ipv4), port: nwPort)
+            listener = try NWListener(using: parameters)
+        } else {
+            listener = try NWListener(using: parameters, on: nwPort)
+        }
 
         listener.newConnectionHandler = { [weak self] connection in
             Task { @MainActor in
@@ -148,9 +215,13 @@ final class LiveBroadcaster: NSObject {
         listener.stateUpdateHandler = { [weak self] state in
             guard case .failed(let error) = state else { return }
             Task { @MainActor in
-                guard self?.generation == session else { return }
-                self?.errorMessage = "监听端口 \(self?.port ?? 0) 失败：\(error.localizedDescription)"
-                self?.stop()
+                guard let self, self.generation == session else { return }
+                if case .posix(let code) = error, code == .EADDRINUSE {
+                    self.errorMessage = "端口 \(self.port) 已被占用，请关闭占用该端口的程序后重试。"
+                } else {
+                    self.errorMessage = "监听端口 \(self.port) 失败：\(error.localizedDescription)"
+                }
+                self.stop()
             }
         }
         listener.start(queue: .main)
@@ -158,7 +229,10 @@ final class LiveBroadcaster: NSObject {
     }
 
     private func accept(_ connection: NWConnection) {
-        guard pendingConnections.count + clients.count < Self.maximumConnections else {
+        let host = Self.remoteHost(of: connection)
+        guard !rateLimiter.isBlocked(host),
+              pendingConnections.count + clients.count < Self.maximumConnections
+        else {
             connection.cancel()
             return
         }
@@ -177,7 +251,7 @@ final class LiveBroadcaster: NSObject {
             }
         }
         connection.start(queue: .main)
-        receiveRequest(on: connection, accumulated: Data())
+        receiveRequest(on: connection, host: host, accumulated: Data())
 
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.requestTimeout) { [weak self, weak connection] in
             guard let self, let connection,
@@ -187,7 +261,7 @@ final class LiveBroadcaster: NSObject {
         }
     }
 
-    private func receiveRequest(on connection: NWConnection, accumulated: Data) {
+    private func receiveRequest(on connection: NWConnection, host: String, accumulated: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) {
             [weak self] data, _, isComplete, error in
             Task { @MainActor in
@@ -199,13 +273,14 @@ final class LiveBroadcaster: NSObject {
                 var requestData = accumulated
                 if let data { requestData.append(data) }
                 guard requestData.count <= 8_192 else {
+                    self.rateLimiter.recordFailure(host)
                     self.serveNotFound(on: connection)
                     return
                 }
 
                 let hasRequestLine = requestData.range(of: Data("\n".utf8)) != nil
                 guard hasRequestLine || isComplete else {
-                    self.receiveRequest(on: connection, accumulated: requestData)
+                    self.receiveRequest(on: connection, host: host, accumulated: requestData)
                     return
                 }
 
@@ -213,12 +288,25 @@ final class LiveBroadcaster: NSObject {
                 // Routing lives in the kit so it can be tested — it is the
                 // only access control in the app. See `BroadcastRoute`.
                 switch BroadcastRoute.parse(request: request, token: self.sessionToken) {
-                case .page:   self.servePage(on: connection)
-                case .stream: self.beginStream(on: connection)
-                case .reject: self.serveNotFound(on: connection)
+                case .page:
+                    self.rateLimiter.recordSuccess(host)
+                    self.servePage(on: connection)
+                case .stream:
+                    self.rateLimiter.recordSuccess(host)
+                    self.beginStream(on: connection)
+                case .reject:
+                    self.rateLimiter.recordFailure(host)
+                    self.serveNotFound(on: connection)
                 }
             }
         }
+    }
+
+    private static func remoteHost(of connection: NWConnection) -> String {
+        if case .hostPort(let host, _) = connection.endpoint {
+            return "\(host)"
+        }
+        return "unknown"
     }
 
     private func serveNotFound(on connection: NWConnection) {
@@ -321,7 +409,10 @@ final class LiveBroadcaster: NSObject {
     private func startCapture(excluding ownWindow: NSWindow?, session: Int) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard generation == session else { throw CancellationError() }
-        guard let display = content.displays.first else { throw ScreenRecorder.RecorderError.noDisplay }
+        let display = selectedDisplayID.flatMap { targetID in
+            content.displays.first { $0.displayID == targetID }
+        } ?? content.displays.first
+        guard let display else { throw ScreenRecorder.RecorderError.noDisplay }
 
         let excluded = ownWindow.map { window in
             content.windows.filter { $0.windowID == CGWindowID(window.windowNumber) }
@@ -377,16 +468,18 @@ final class LiveBroadcaster: NSObject {
 
     // MARK: - Addresses
 
-    /// IPv4 addresses on real interfaces, so the user can read a URL off the
-    /// screen and type it on another device. Loopback is useless for that.
-    private static func localAddresses() -> [String] {
-        var results: [String] = []
+    /// Active IPv4 addresses on real LAN interfaces, so the user can pick one
+    /// interface or read a URL off the screen. Loopback and down interfaces are skipped.
+    private static func localInterfaces() -> [NetworkInterface] {
+        var results: [NetworkInterface] = []
         var pointer: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&pointer) == 0, let first = pointer else { return [] }
         defer { freeifaddrs(pointer) }
 
         for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let interface = entry.pointee
+            let flags = Int32(interface.ifa_flags)
+            guard (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
             guard let addressPointer = interface.ifa_addr,
                   addressPointer.pointee.sa_family == UInt8(AF_INET)
             else { continue }
@@ -397,11 +490,26 @@ final class LiveBroadcaster: NSObject {
             guard getnameinfo(addressPointer, socklen_t(addressPointer.pointee.sa_len),
                               &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
             let address = String(cString: host)
-            if !address.isEmpty, address != "127.0.0.1", !results.contains(address) {
-                results.append(address)
+            if !address.isEmpty, address != "127.0.0.1",
+               !results.contains(where: { $0.address == address }) {
+                results.append(NetworkInterface(name: name, address: address))
             }
         }
         return results
+    }
+
+    enum BroadcastError: LocalizedError {
+        case noNetworkInterface
+        case invalidInterfaceAddress(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .noNetworkInterface:
+                return "未检测到可用的局域网网卡（en* / bridge*），请连接网络或手动选择「所有网卡」。"
+            case .invalidInterfaceAddress(let value):
+                return "无效的监听地址或端口：\(value)"
+            }
+        }
     }
 
     private static func describe(_ error: Error) -> String {
