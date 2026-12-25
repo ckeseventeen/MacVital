@@ -8,27 +8,31 @@ import Foundation
 ///
 /// Privacy posture, since this is the one code path that leaves the machine:
 ///   * only `AIEvidence` is sent, which is already redacted (`~`, `<user>`),
-///   * file *contents* are never sent beyond a printable-ASCII head snippet,
+///   * file *contents* are never sent (local-only head snippets are stripped before upload),
 ///   * the whole advisor is off unless the user turns it on and supplies a key.
 public struct CloudAdvisor: AIAdvisor {
     public let source: AISource = .cloud
+    public static let defaultModel = "claude-sonnet-5-6"
 
     public struct Configuration: Sendable, Equatable {
         public var apiKey: String
         public var model: String
         public var batchSize: Int
         public var baseURL: URL
+        public var betaHeader: String?
 
         public init(
             apiKey: String,
-            model: String = "claude-opus-5",
+            model: String = CloudAdvisor.defaultModel,
             batchSize: Int = 24,
-            baseURL: URL = URL(string: "https://api.anthropic.com/v1/messages")!
+            baseURL: URL = URL(string: "https://api.anthropic.com/v1/messages")!,
+            betaHeader: String? = nil
         ) {
             self.apiKey = apiKey
             self.model = model
             self.batchSize = batchSize
             self.baseURL = baseURL
+            self.betaHeader = betaHeader
         }
     }
 
@@ -66,7 +70,7 @@ public struct CloudAdvisor: AIAdvisor {
     // MARK: - Transport
 
     private func request(_ batch: [AIEvidence]) async throws -> [UUID: AIAssessment] {
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": configuration.model,
             "max_tokens": 16000,
             "system": PromptBuilder.systemPrompt,
@@ -79,21 +83,26 @@ public struct CloudAdvisor: AIAdvisor {
                     "schema": PromptBuilder.responseSchema,
                 ],
             ],
-            // Safety classifiers can decline a request. Server-side fallback
-            // re-serves it on the recommended model inside the same call
-            // rather than handing us a refusal to deal with.
-            "fallbacks": "default",
             "messages": [
                 ["role": "user", "content": PromptBuilder.userMessage(for: batch)]
             ],
         ]
+
+        let beta = configuration.betaHeader?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let beta, !beta.isEmpty {
+            // Opt-in only: beta headers evolve and can fail with HTTP 400 on
+            // models or API versions that do not support them.
+            body["fallbacks"] = "default"
+        }
 
         var request = URLRequest(url: configuration.baseURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(configuration.apiKey, forHTTPHeaderField: "x-api-key")
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
+        if let beta, !beta.isEmpty {
+            request.setValue(beta, forHTTPHeaderField: "anthropic-beta")
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         request.timeoutInterval = 90
 

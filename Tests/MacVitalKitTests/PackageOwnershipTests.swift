@@ -48,8 +48,9 @@ final class PackageOwnershipTests: XCTestCase {
     }
 
     func testAppleProvidedPathIsRecognised() throws {
-        let path = try XCTUnwrap(anySystemProvidedPath(),
-                                 "no Apple-owned path found under /Library on this machine")
+        guard let path = anySystemProvidedPath() else {
+            throw XCTSkip("no Apple-owned path found under /Library on this machine")
+        }
         XCTAssertTrue(PackageOwnership.isSystemProvided(path))
         XCTAssertTrue(PackageOwnership.owningPackages(of: path).contains { $0.hasPrefix("com.apple.") })
     }
@@ -65,21 +66,46 @@ final class PackageOwnershipTests: XCTestCase {
         XCTAssertFalse(PackageOwnership.isSystemProvided(file.path))
     }
 
+    func testParsePackageIdentifiersAndAppleFilter() {
+        let sample = """
+        volume: /
+        path: Library/Application Support/BTServer
+        pkgid: com.apple.pkg.CoreTypes
+        pkg-version: 1.0
+        pkgid: com.acme.thirdparty
+        """
+        let parsed = PackageOwnership.parsePackageIdentifiers(from: sample)
+        XCTAssertEqual(parsed, ["com.apple.pkg.CoreTypes", "com.acme.thirdparty"])
+        XCTAssertTrue(PackageOwnership.containsApplePackage(parsed))
+        XCTAssertFalse(PackageOwnership.containsApplePackage(["com.acme.thirdparty"]))
+    }
+
     /// The rule engine evaluates every item twice, so an uncached answer costs
     /// two subprocesses per candidate.
-    func testRepeatedQueriesAreCached() throws {
-        let path = try XCTUnwrap(anySystemProvidedPath(),
-                                 "no Apple-owned path found under /Library on this machine")
+    func testRepeatedQueriesAreCached() {
+        let syntheticPath = sandbox.appendingPathComponent("cached.bin").path
+        PackageOwnership.invalidate()
+        defer { PackageOwnership.invalidate() }
 
-        let first = Date()
-        _ = PackageOwnership.owningPackages(of: path)
-        let cold = Date().timeIntervalSince(first)
+        var callCount = 0
+        let first = PackageOwnership.owningPackages(of: syntheticPath) { _ in
+            callCount += 1
+            return ["com.apple.pkg.Test"]
+        }
+        for _ in 0..<50 {
+            let repeated = PackageOwnership.owningPackages(of: syntheticPath) { _ in
+                callCount += 1
+                return ["com.apple.pkg.Test"]
+            }
+            XCTAssertEqual(repeated, first)
+        }
+        XCTAssertEqual(callCount, 1, "50 cached lookups should query the backend exactly once")
 
-        let second = Date()
-        for _ in 0..<50 { _ = PackageOwnership.owningPackages(of: path) }
-        let warm = Date().timeIntervalSince(second)
-
-        XCTAssertLessThan(warm, max(cold, 0.001) * 10,
-                          "50 cached lookups should cost far less than one subprocess")
+        PackageOwnership.invalidate()
+        _ = PackageOwnership.owningPackages(of: syntheticPath) { _ in
+            callCount += 1
+            return ["com.apple.pkg.Test"]
+        }
+        XCTAssertEqual(callCount, 2, "invalidate() must drop cached results")
     }
 }

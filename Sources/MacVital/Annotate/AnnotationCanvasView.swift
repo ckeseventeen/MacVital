@@ -80,8 +80,14 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     var tool: AnnotationTool = .pen { didSet { updateCursor(); if tool != .select { selectedID = nil; needsDisplay = true } } }
     var style = AnnotationStyle(color: .systemRed, lineWidth: 4)
 
+    enum BackdropContentMode: Equatable {
+        case fill
+        case aspectFit
+    }
+
     /// A still image drawn under the annotations. Nil for the screen overlay.
     var backdrop: NSImage?
+    var backdropContentMode: BackdropContentMode = .fill
 
     var onChange: (() -> Void)?
 
@@ -97,12 +103,29 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    static func aspectFitRect(for size: CGSize, in bounds: CGRect) -> CGRect {
+        guard size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+        let scale = min(bounds.width / size.width, bounds.height / size.height)
+        let fitted = CGSize(width: size.width * scale, height: size.height * scale)
+        return CGRect(
+            x: bounds.midX - fitted.width / 2,
+            y: bounds.midY - fitted.height / 2,
+            width: fitted.width,
+            height: fitted.height
+        )
+    }
+
     // MARK: - Drawing
 
     override func draw(_ dirtyRect: NSRect) {
         NSGraphicsContext.current?.cgContext.setShouldAntialias(true)
 
-        backdrop?.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1)
+        if let backdrop {
+            let targetRect = backdropContentMode == .aspectFit
+                ? Self.aspectFitRect(for: backdrop.size, in: bounds)
+                : bounds
+            backdrop.draw(in: targetRect, from: .zero, operation: .sourceOver, fraction: 1)
+        }
 
         for object in document.objects { object.draw() }
         draft?.draw()

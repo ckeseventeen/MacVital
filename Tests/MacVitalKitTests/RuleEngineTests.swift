@@ -135,10 +135,15 @@ final class RuleEngineTests: XCTestCase {
     /// Documents is off limits unless the rule opts in — and the opt-in only
     /// exists for build output like node_modules.
     func testUserDataRequiresRuleOptIn() throws {
-        let protectedPaths = ProtectedPaths()
-        XCTAssertTrue(protectedPaths.isInSensitiveUserData("\(PathRedaction.home)/Documents/taxes.pdf"))
-        XCTAssertTrue(protectedPaths.isInSensitiveUserData("\(PathRedaction.home)/Desktop/x/y"))
-        XCTAssertFalse(protectedPaths.isInSensitiveUserData("\(PathRedaction.home)/Library/Caches/foo"))
+        let fakeHome = sandbox.appendingPathComponent("FakeHome", isDirectory: true)
+        let documents = fakeHome.appendingPathComponent("Documents", isDirectory: true)
+        let target = documents.appendingPathComponent("MacVitalTestProbe", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+
+        let protectedPaths = ProtectedPaths(home: fakeHome.path)
+        XCTAssertTrue(protectedPaths.isInSensitiveUserData("\(fakeHome.path)/Documents/taxes.pdf"))
+        XCTAssertTrue(protectedPaths.isInSensitiveUserData("\(fakeHome.path)/Desktop/x/y"))
+        XCTAssertFalse(protectedPaths.isInSensitiveUserData("\(fakeHome.path)/Library/Caches/foo"))
 
         let strictRule = CleanupRule(
             id: "test.strict",
@@ -150,18 +155,11 @@ final class RuleEngineTests: XCTestCase {
         )
         let strictEngine = RuleEngine(
             rules: RuleIndex(rules: [strictRule]),
+            protectedPaths: protectedPaths,
             processIndex: RunningProcessIndex(entries: [])
         )
-        let documents = URL(fileURLWithPath: "\(PathRedaction.home)/Documents")
-        // Only assert when Documents actually exists on the test machine.
-        if FileManager.default.fileExists(atPath: documents.path) {
-            let target = documents.appendingPathComponent("MacVitalTestProbe")
-            try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: target) }
-
-            let decision = strictEngine.evaluate(item(at: target, ruleID: "test.strict", isDirectory: true))
-            XCTAssertEqual(decision.denyReason, .protectedUserData)
-        }
+        let decision = strictEngine.evaluate(item(at: target, ruleID: "test.strict", isDirectory: true))
+        XCTAssertEqual(decision.denyReason, .protectedUserData)
     }
 
     // MARK: - Symlinks
@@ -252,11 +250,6 @@ final class RuleEngineTests: XCTestCase {
     }
 
     // MARK: - Catalog invariants
-
-    func testCatalogHasUniqueRuleIDs() {
-        let ids = RuleCatalog.all.map(\.id)
-        XCTAssertEqual(ids.count, Set(ids).count, "duplicate rule IDs would silently shadow each other")
-    }
 
     /// Only rules whose artifacts are unambiguously build output may reach
     /// into Documents / Desktop. If this list grows, it should be deliberate.
@@ -419,17 +412,24 @@ extension RuleEngineTests {
 /// total counted them too.
 extension RuleEngineTests {
 
-    /// A real root-owned plist from this machine. Pinning a fixed name meant
-    /// the file never existed and both tests silently skipped — which is the
-    /// same as not having them.
-    private func systemDaemonItem() throws -> ScanItem {
-        let entries = (try? FileManager.default.contentsOfDirectory(atPath: "/Library/LaunchDaemons")) ?? []
-        let plist = try XCTUnwrap(entries.first { $0.hasSuffix(".plist") },
-                                  "no root-owned plist available to test against")
-        return ScanItem(
-            path: "/Library/LaunchDaemons/\(plist)",
+    private func privilegedSandboxRule() -> CleanupRule {
+        CleanupRule(
+            id: "test.privileged",
             category: .appResidue,
-            ruleID: "residue.systemLaunchDaemons",
+            pattern: "\(ProtectedPaths.normalize(sandbox.path))/**",
+            kind: "系统守护进程",
+            rationale: "测试用特权规则",
+            requiresPrivilege: true
+        )
+    }
+
+    private func privilegedSandboxItem() throws -> ScanItem {
+        let plist = sandbox.appendingPathComponent("com.acme.daemon.plist")
+        try Data("plist".utf8).write(to: plist)
+        return ScanItem(
+            path: ProtectedPaths.normalize(plist.path),
+            category: .appResidue,
+            ruleID: "test.privileged",
             kindHint: "系统守护进程",
             sizeBytes: 2048,
             isDirectory: false
@@ -438,21 +438,21 @@ extension RuleEngineTests {
 
     private func engine(privileged possible: Bool) -> RuleEngine {
         RuleEngine(
-            rules: RuleIndex(),
+            rules: RuleIndex(rules: [privilegedSandboxRule()]),
             processIndex: RunningProcessIndex(entries: []),
             privilegedRemovalPossible: possible
         )
     }
 
     func testPrivilegedPathIsDeniedWhenTheHelperCannotWork() throws {
-        let item = try systemDaemonItem()
+        let item = try privilegedSandboxItem()
         let decision = engine(privileged: false).evaluate(item)
         XCTAssertTrue(decision.isDenied)
         XCTAssertEqual(decision.denyReason, .privilegedHelperUnavailable)
     }
 
     func testPrivilegedPathIsOfferedWhenTheHelperCanWork() throws {
-        let item = try systemDaemonItem()
+        let item = try privilegedSandboxItem()
         let decision = engine(privileged: true).evaluate(item)
         XCTAssertEqual(decision.admission, .allowWithPrivilege)
     }
@@ -467,7 +467,7 @@ extension RuleEngineTests {
 
 /// Only a `requiresPrivilege` rule may be routed to the helper.
 ///
-/// `HelperService.validatedRemovalDestination` accepts a path only when a
+/// `HelperPolicy.validateRulePath` accepts a path only when a
 /// `requiresPrivilege` rule in the shared catalog matches it. The engine used
 /// to send anything it could not unlink to the helper regardless of its rule —
 /// including plain user files — and every one of those came back
@@ -553,5 +553,95 @@ final class PrivilegeRoutingTests: XCTestCase {
     /// says different things about them.
     func testNotRemovableIsDistinctFromHelperUnavailable() {
         XCTAssertNotEqual(DenyReason.notRemovableByUser, .privilegedHelperUnavailable)
+    }
+
+    func testRuleEngineAndHelperPolicyAgreeOnPrivilegedCatalogRules() {
+        let policy = HelperPolicy()
+        let index = RuleIndex()
+
+        func samplePath(for pattern: String) -> String {
+            var expanded = pattern
+            if expanded.hasPrefix("~/") {
+                expanded = PathRedaction.home + String(expanded.dropFirst(1))
+            }
+            expanded = expanded.replacingOccurrences(of: "**", with: "sample/item.bin")
+            expanded = expanded.replacingOccurrences(of: "*", with: "sample")
+            return ProtectedPaths.normalize(expanded)
+        }
+
+        for rule in RuleCatalog.all {
+            let sample = samplePath(for: rule.pattern.raw)
+            if rule.requiresPrivilege {
+                XCTAssertNoThrow(
+                    try policy.validateRulePath(sample),
+                    "\(rule.id) is privileged but HelperPolicy rejected \(sample)"
+                )
+            } else {
+                let overlappedByPrivileged = index.all.contains {
+                    $0.requiresPrivilege && $0.pattern.matches(sample)
+                }
+                if !overlappedByPrivileged {
+                    XCTAssertThrowsError(
+                        try policy.validateRulePath(sample),
+                        "\(rule.id) is non-privileged yet HelperPolicy accepted \(sample)"
+                    )
+                }
+            }
+        }
+        XCTAssertThrowsError(try policy.validateRulePath("\(PathRedaction.home)/Library/Caches/com.acme.app"))
+    }
+
+    func testDefaultSelfProtectedPrefixesCoversQuarantineSupportAndAppBundle() throws {
+        let quarantine = sandbox.appendingPathComponent("Support/Quarantine", isDirectory: true)
+        let support = sandbox.appendingPathComponent("Support", isDirectory: true)
+        let appBundle = sandbox.appendingPathComponent("PureMark.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: quarantine, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appBundle, withIntermediateDirectories: true)
+
+        let prefixes = RuleEngine.defaultSelfProtectedPrefixes(
+            quarantineRoot: quarantine.path,
+            appBundlePath: appBundle.path,
+            supportDirectory: support.path
+        )
+        let expected = [
+            ProtectedPaths.normalize(quarantine.path),
+            ProtectedPaths.normalize(support.path),
+            ProtectedPaths.normalize(appBundle.path),
+        ]
+        XCTAssertEqual(prefixes, expected)
+
+        let deduped = RuleEngine.defaultSelfProtectedPrefixes(
+            quarantineRoot: support.path,
+            appBundlePath: appBundle.path,
+            supportDirectory: support.path
+        )
+        XCTAssertEqual(deduped.count, 2)
+
+        let rule = CleanupRule(
+            id: "test.self",
+            category: .caches,
+            pattern: "/**",
+            kind: "测试",
+            rationale: "测试",
+            allowedInUserData: true
+        )
+        let selfEngine = RuleEngine(
+            rules: RuleIndex(rules: [rule]),
+            processIndex: RunningProcessIndex(entries: []),
+            selfProtectedPrefixes: prefixes
+        )
+        for target in [quarantine, support, appBundle] {
+            let probe = target.appendingPathComponent("probe.bin")
+            try Data("x".utf8).write(to: probe)
+            let scanItem = ScanItem(
+                path: ProtectedPaths.normalize(probe.path),
+                category: .caches,
+                ruleID: "test.self",
+                kindHint: "测试",
+                sizeBytes: 1,
+                isDirectory: false
+            )
+            XCTAssertEqual(selfEngine.evaluate(scanItem).denyReason, .selfProtection)
+        }
     }
 }

@@ -43,13 +43,10 @@ public actor HelperClient {
 
     /// Whether the privileged helper can work *at all* on this build.
     ///
-    /// The XPC connection is pinned to a code-signing requirement derived from
-    /// the running app's own team identifier. A self-signed build has none, so
-    /// `proxy()` refuses to connect — every privileged operation fails, on
-    /// every attempt, forever. That is by design, but it is a property of the
-    /// build rather than of anything the user did, and until now the only way
-    /// to discover it was to click something and read a message about code
-    /// signing.
+    /// The XPC connection is pinned to a Developer ID code-signing requirement
+    /// derived from the running app's own signature. Ad-hoc, self-signed, and
+    /// Apple Development builds all fail that check, so `proxy()` refuses to
+    /// connect — every privileged operation fails on every attempt.
     nonisolated public static var isSupportedByThisBuild: Bool {
         CodeRequirement.forHelper() != nil
     }
@@ -214,13 +211,13 @@ public actor HelperClient {
     }
 
     public func uninstall() async throws {
-        // A helper that cannot be reached is already uninstalled as far as the
-        // caller is concerned; unregistering is what actually matters.
+        // A helper that cannot be reached is already stopped as far as the
+        // caller is concerned; unregistering with SMAppService is what matters.
         _ = try? await call { (remote: MacVitalHelperProtocol, reply: @escaping @Sendable (Bool) -> Void) in
             remote.uninstall { reply($0) }
         }
         disconnect()
-        try? await unregister()
+        try await unregister()
     }
 }
 
@@ -264,8 +261,8 @@ public enum HelperError: LocalizedError {
         // 已拒绝连接。" — described the mechanism and left the user clicking the
         // same button every two seconds, which is exactly what the logs showed.
         case .unverifiedHelper:
-            return "这个构建无法使用特权助手：它是自签名的，拿不到 team identifier，"
-                 + "而助手只接受能验明身份的调用方。需要用 Developer ID 证书签名的构建才能启用。"
+            return "这个构建无法使用特权助手：它未使用 Developer ID 证书签名（ad-hoc、自签名或 Apple Development 构建均无法通过助手的双向签名校验）。"
+                 + "需要用 Developer ID 证书签名的构建才能启用。"
                  + "涉及系统目录的项目请在访达中手动处理。"
         case .notApproved: return "特权助手尚未获得授权，请在系统设置中允许。"
         case .remote(let message): return message

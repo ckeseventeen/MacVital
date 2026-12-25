@@ -229,6 +229,29 @@ final class ScanEngineTests: XCTestCase {
         XCTAssertNotNil(explanation)
         XCTAssertNil(explanation?.category)
     }
+
+    func testPermissionDeniedIssuesSurfaceAsScanWarning() async throws {
+        let scanner = PermissionReportingScanner(
+            deniedURL: URL(fileURLWithPath: "\(PathRedaction.home)/Library/Protected")
+        )
+        let result = try await engine(scanners: [scanner])
+            .scan(categories: [.caches], progress: { _ in })
+
+        XCTAssertTrue(
+            result.warnings.contains { $0.contains("权限不足") },
+            "expected permission warning, got \(result.warnings)"
+        )
+    }
+}
+
+private struct PermissionReportingScanner: MacVitalKit.Scanner {
+    let category: ScanCategory = .caches
+    let deniedURL: URL
+
+    func scan(context: ScanContext, progress: @Sendable (ScanProgress) -> Void) async throws -> [ScanItem] {
+        context.issues.recordPermissionDenied(at: deniedURL)
+        return []
+    }
 }
 
 // MARK: - Recorders

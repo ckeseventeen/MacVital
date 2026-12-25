@@ -126,6 +126,10 @@ struct DashboardPage: View {
         let scanned = model.totalFoundBytes
         let quarantined = environment.quarantineBytes
         let almostFull = (environment.diskSpace?.usedFraction ?? 0) > 0.9
+        let quarantineCorrupted: Bool = {
+            if case .manifestCorrupted = environment.quarantineHealth { return true }
+            return false
+        }()
 
         return [
             (
@@ -142,9 +146,9 @@ struct DashboardPage: View {
             ),
             (
                 "隔离区",
-                quarantined > 0 ? ByteFormat.string(quarantined) : "空",
-                quarantined > 0 ? Theme.accent : Theme.tertiaryLabel,
-                quarantined > 0 ? Theme.label : Theme.secondaryLabel
+                quarantineCorrupted ? "清单异常" : (quarantined > 0 ? ByteFormat.string(quarantined) : "空"),
+                quarantineCorrupted ? Theme.junk : (quarantined > 0 ? Theme.accent : Theme.tertiaryLabel),
+                quarantineCorrupted ? Theme.junk : (quarantined > 0 ? Theme.label : Theme.secondaryLabel)
             ),
             (
                 "可用空间",

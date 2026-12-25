@@ -55,25 +55,33 @@ public enum HelperConstants {
 public enum CodeRequirement {
     /// What the helper demands of anything connecting to it.
     public static func forClient() -> String? {
-        guard let team = CodeSignature.teamIdentifier() else { return nil }
+        guard CodeSignature.isDeveloperIDSigned(), let team = CodeSignature.teamIdentifier() else { return nil }
         return requirement(identifier: HelperConstants.appBundleIdentifier, team: team)
     }
 
     /// What the app demands of the helper it connects to.
     public static func forHelper() -> String? {
-        guard let team = CodeSignature.teamIdentifier() else { return nil }
+        guard CodeSignature.isDeveloperIDSigned(), let team = CodeSignature.teamIdentifier() else { return nil }
         return requirement(identifier: HelperConstants.helperBundleIdentifier, team: team)
     }
 
-    private static func requirement(identifier: String, team: String) -> String {
-        // Anchored to Apple's root, pinned to our team, pinned to the exact
-        // bundle identifier, and requiring a modern signature version.
+    /// Certificate-only requirement identifying an Apple Developer ID signature
+    /// for the given team (excludes Apple Development, self-signed, and ad-hoc).
+    public static func developerIDCertificateRequirement(team: String) -> String {
         """
-        identifier "\(identifier)" \
-        and anchor apple generic \
+        anchor apple generic \
         and certificate leaf[subject.OU] = "\(team)" \
         and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
         and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
+        """
+    }
+
+    static func requirement(identifier: String, team: String) -> String {
+        // Anchored to Apple's root, pinned to our team, pinned to the exact
+        // bundle identifier, and requiring a Developer ID certificate.
+        """
+        identifier "\(identifier)" \
+        and \(developerIDCertificateRequirement(team: team))
         """
     }
 }

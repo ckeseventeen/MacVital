@@ -47,9 +47,9 @@ public struct EmptyDirectoryScanner: Scanner {
             // The root itself is never a candidate, however empty it is:
             // `~/Library/Caches` with nothing in it is a normal state, not
             // residue, and `ProtectedPaths` denies it anyway.
-            for child in FileWalker.children(of: url) {
+            for child in FileWalker.children(of: url, issues: context.issues) {
                 if Task.isCancelled { throw CancellationError() }
-                try collect(child, depth: 1, ruleID: root.ruleID, into: &items)
+                try collect(child, depth: 1, ruleID: root.ruleID, issues: context.issues, into: &items)
             }
         }
 
@@ -66,7 +66,7 @@ public struct EmptyDirectoryScanner: Scanner {
     /// `Logs/` produced nothing at all — the parent was not empty, and the walk
     /// stopped there. That is the single most common shape of the residue this
     /// scanner exists to find.
-    private func collect(_ url: URL, depth: Int, ruleID: String, into items: inout [ScanItem]) throws {
+    private func collect(_ url: URL, depth: Int, ruleID: String, issues: ScanIssueCollector, into items: inout [ScanItem]) throws {
         if Task.isCancelled { throw CancellationError() }
         guard depth <= maxDepth else { return }
         guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]),
@@ -78,11 +78,11 @@ public struct EmptyDirectoryScanner: Scanner {
               values.isPackage != true
         else { return }
 
-        guard let measurement = try measureEmptiness(url, depth: depth), measurement.isEmpty else {
+        guard let measurement = try measureEmptiness(url, depth: depth, issues: issues), measurement.isEmpty else {
             // Not empty — but something inside it may be. Only this branch
             // recurses, so an empty run is still reported once, at its top.
-            for child in FileWalker.children(of: url) {
-                try collect(child, depth: depth + 1, ruleID: ruleID, into: &items)
+            for child in FileWalker.children(of: url, issues: issues) {
+                try collect(child, depth: depth + 1, ruleID: ruleID, issues: issues, into: &items)
             }
             return
         }
@@ -114,15 +114,21 @@ public struct EmptyDirectoryScanner: Scanner {
 
     /// Recursive, post-order: a directory is empty when it holds no files worth
     /// counting and every subdirectory beneath it is empty too.
-    private func measureEmptiness(_ url: URL, depth: Int) throws -> Emptiness? {
+    private func measureEmptiness(_ url: URL, depth: Int, issues: ScanIssueCollector) throws -> Emptiness? {
         guard depth <= maxDepth else { return nil }
-        guard let contents = try? FileManager.default.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey],
-            options: []
-        ) else {
+        let contents: [URL]
+        do {
+            contents = try FileManager.default.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey],
+                options: []
+            )
+        } catch {
             // Unreadable is not the same as empty. Refusing here is what keeps
             // a permission error from being reported as "nothing inside".
+            if FileWalker.isPermissionError(error) {
+                issues.recordPermissionDenied(at: url)
+            }
             return nil
         }
 
@@ -137,7 +143,7 @@ public struct EmptyDirectoryScanner: Scanner {
             if values.isSymbolicLink == true { return Emptiness(isEmpty: false, subdirectoryCount: 0) }
 
             if values.isDirectory == true, values.isPackage != true {
-                guard let nested = try measureEmptiness(child, depth: depth + 1), nested.isEmpty else {
+                guard let nested = try measureEmptiness(child, depth: depth + 1, issues: issues), nested.isEmpty else {
                     return Emptiness(isEmpty: false, subdirectoryCount: 0)
                 }
                 subdirectories += 1 + nested.subdirectoryCount

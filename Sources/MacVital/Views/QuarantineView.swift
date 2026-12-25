@@ -6,8 +6,17 @@ import MacVitalKit
 /// each removal still attached — so "why is this gone?" is answerable a week
 /// later, which is when the question actually gets asked.
 struct QuarantineView: View {
+    private enum Tab: String, CaseIterable, Identifiable {
+        case items
+        case history
+
+        var id: String { rawValue }
+        var title: String { self == .items ? "隔离中" : "操作历史" }
+    }
+
     @Binding var isPresented: Bool
     @State private var model: QuarantineViewModel
+    @State private var tab: Tab = .items
     @State private var confirmPurgeAll = false
     /// The record a single "delete now" is waiting on. Permanent deletion is
     /// the one thing this sheet does that cannot be undone, and the row
@@ -28,15 +37,23 @@ struct QuarantineView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if !model.orphans.isEmpty {
-                orphanBanner
-                Divider()
+            Picker("", selection: $tab) {
+                ForEach(Tab.allCases) { item in
+                    Text(item.title).tag(item)
+                }
             }
-            if model.records.isEmpty {
-                emptyState
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 220)
+            .padding(.vertical, 8)
+            Divider()
+
+            if tab == .items {
+                itemsContent
             } else {
-                list
+                historyContent
             }
+
             Divider()
             footer
         }
@@ -77,7 +94,7 @@ struct QuarantineView: View {
             }
             Button("取消", role: .cancel) { pendingPurge = nil }
         } message: {
-            Text("此操作不可撤销。不删的话它会在 \(pendingPurge?.daysRemaining ?? 0) 天后自动清除，期间随时可以还原。")
+            Text("此操作不可撤销。不删的话它会在保留期满后自动清除（\(pendingPurge?.remainingDescription() ?? "即将清除")），期间随时可以还原。")
         }
         .confirmationDialog(
             "永久删除 \(model.orphans.count) 个无主容器？",
@@ -94,20 +111,67 @@ struct QuarantineView: View {
         }
     }
 
+    @ViewBuilder
+    private var itemsContent: some View {
+        if case .manifestCorrupted(let reason, let backupPath) = model.health {
+            corruptedState(reason: reason, backupPath: backupPath)
+        } else {
+            if !model.orphans.isEmpty {
+                orphanBanner
+                Divider()
+            }
+            if model.records.isEmpty {
+                emptyState
+            } else {
+                list
+            }
+        }
+    }
+
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("隔离区")
                     .font(.title3.weight(.semibold))
-                Text("\(model.records.count) 项 · \(ByteFormat.string(model.totalBytes))，到期后自动清除")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if model.isManifestCorrupted {
+                    Text("清单损坏 · 已暂停写入以保护既有隔离文件")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("\(model.records.count) 项 · \(ByteFormat.string(model.totalBytes))，到期后自动清除")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Button("完成") { isPresented = false }
                 .keyboardShortcut(.cancelAction)
         }
         .padding(16)
+    }
+
+    private func corruptedState(reason: String, backupPath: String?) -> some View {
+        ContentUnavailableView {
+            Label("隔离区清单损坏", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+        } description: {
+            VStack(spacing: 6) {
+                Text("已停止写入与自动清扫，避免覆盖或丢弃既有隔离文件。")
+                Text("原因：\(reason)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let backupPath {
+                    Text("备份位置：\(PathRedaction.abbreviate(backupPath))")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+        } actions: {
+            Button("在访达中查看") { model.revealQuarantineFolder() }
+            Button("重新检查") { Task { await model.reloadManifest() } }
+                .buttonStyle(.borderedProminent)
+        }
     }
 
     /// Orphans are not records, so they cannot be listed among them — none has
@@ -181,7 +245,7 @@ struct QuarantineView: View {
                 VStack(alignment: .trailing, spacing: 4) {
                     Text(ByteFormat.string(record.sizeBytes))
                         .font(.callout.monospacedDigit())
-                    Text("\(record.daysRemaining) 天后清除")
+                    Text(record.remainingDescription())
                         .font(.caption2)
                         .foregroundStyle(record.daysRemaining <= 1 ? .orange : .secondary)
                 }
@@ -235,14 +299,80 @@ struct QuarantineView: View {
         .listStyle(.inset)
     }
 
+    @ViewBuilder
+    private var historyContent: some View {
+        if model.historyEntries.isEmpty {
+            ContentUnavailableView {
+                Label("暂无操作历史", systemImage: "clock")
+            } description: {
+                Text("清理、卸载、停用启动项、还原和永久删除都会在这里保留脱敏记录。")
+            }
+        } else {
+            List(model.historyEntries) { entry in
+                DisclosureGroup {
+                    if entry.items.isEmpty {
+                        Text("无明细")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(entry.items.enumerated()), id: \.offset) { _, item in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("[\(item.outcome)] \(item.displayName)")
+                                    .font(.caption.weight(.medium))
+                                Text(item.redactedPath)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                if let detail = item.detail, !detail.isEmpty {
+                                    Text(detail)
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.kind.title)
+                                .font(.callout.weight(.medium))
+                            Text(RelativeDateFormat.string(entry.timestamp))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("成功 \(entry.succeededCount)"
+                             + (entry.skippedCount > 0 ? " · 跳过/失败 \(entry.skippedCount)" : ""))
+                            .font(.caption)
+                            .foregroundStyle(entry.skippedCount > 0 ? .orange : .secondary)
+                        Text(ByteFormat.string(entry.bytes))
+                            .font(.callout.monospacedDigit())
+                            .frame(minWidth: 70, alignment: .trailing)
+                    }
+                }
+            }
+            .listStyle(.inset)
+        }
+    }
+
     private var footer: some View {
         HStack {
-            Text("还原会把文件放回原位置；若原位置已有同名文件，操作会中止而不是覆盖。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("清空隔离区…", role: .destructive) { confirmPurgeAll = true }
-                .disabled(model.records.isEmpty || model.isBusy)
+            if tab == .items {
+                Text("还原会把文件放回原位置；若原位置已有同名文件，操作会中止而不是覆盖。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("清空隔离区…", role: .destructive) { confirmPurgeAll = true }
+                    .disabled(model.isManifestCorrupted || model.records.isEmpty || model.isBusy)
+            } else {
+                Text(model.statusMessage ?? "导出日志默认脱敏，不包含真实用户名。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("拷贝脱敏日志") { Task { await model.copyHistoryLog() } }
+                    .disabled(model.historyEntries.isEmpty)
+            }
         }
         .padding(12)
     }

@@ -15,14 +15,13 @@
 		<true/>
 	</dict>
 
-	<!-- Launch on demand only, and exit when idle. The helper should not be
-	     resident: it exists for the few seconds a privileged move takes. -->
+	<!-- Launch on demand via MachServices only. Idle exit is handled by
+	     IdleShutdownMonitor inside the helper (30s inactivity timeout), since
+	     launchd ignores TimeOut for SMAppService MachServices daemons. -->
 	<key>RunAtLoad</key>
 	<false/>
 	<key>KeepAlive</key>
 	<false/>
-	<key>TimeOut</key>
-	<integer>30</integer>
 
 	<!-- Ties the daemon to the app in System Settings > Login Items, so the
 	     user sees one entry they understand and can revoke. -->

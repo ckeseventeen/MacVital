@@ -210,26 +210,8 @@ final class AppUninstallPlannerTests: XCTestCase {
     /// propose items the engine then denies as `unknownRule`, which reads to the
     /// user as "the feature is broken" rather than "a rule moved".
     func testEveryRuleThePlannerEmitsExistsInTheCatalog() {
-        let emitted = [
-            "uninstall.appBundle",
-            "uninstall.userAppBundle",
-            "residue.applicationSupport",
-            "residue.containers",
-            "residue.groupContainers",
-            "residue.preferences",
-            "residue.preferencesByHost",
-            "residue.savedState",
-            "residue.httpStorages",
-            "residue.webkit",
-            "residue.logs",
-            "residue.launchAgents",
-            "residue.applicationScripts",
-            "uninstall.installerReceipt",
-            "residue.systemLaunchAgents",
-            "residue.systemLaunchDaemons",
-            "residue.privilegedHelpers",
-            "cache.userCaches",
-        ]
+        let emitted = AppUninstallPlanner.emittedRuleIDs
+        XCTAssertGreaterThanOrEqual(emitted.count, 35)
         let index = RuleIndex()
         for id in emitted {
             XCTAssertNotNil(index.rule(for: id), "planner emits \(id) but the catalog has no such rule")
@@ -250,15 +232,61 @@ final class AppUninstallPlannerTests: XCTestCase {
         XCTAssertFalse(user.pattern.matches("/Applications/Acme.app"))
     }
 
-    /// Neither bundle rule may be auto-selectable. Removing an application is
-    /// not something a heuristic gets to pre-tick.
+    /// None of the bundle rules may be auto-selectable. Removing an application
+    /// is not something a heuristic gets to pre-tick.
     func testBundleRulesAreNeverAutoSelectable() {
         let index = RuleIndex()
-        for id in ["uninstall.appBundle", "uninstall.userAppBundle"] {
+        for id in ["uninstall.appBundle", "uninstall.rootAppBundle", "uninstall.userAppBundle"] {
             let rule = index.rule(for: id)!
             XCTAssertFalse(rule.autoSelectable, "\(id) must not be auto-selectable")
             XCTAssertFalse(rule.rebuildable, "\(id) is not rebuildable")
         }
+    }
+
+    func testTwoCharacterAppNamesAreMatchedInNameKeyedDirectories() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacVitalTwoChar-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let qqData = root.appendingPathComponent("Library/Application Support/QQ/data")
+        let wechatCache = root.appendingPathComponent("Library/Caches/微信/img")
+        try FileManager.default.createDirectory(at: qqData.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: wechatCache.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("q".utf8).write(to: qqData)
+        try Data("w".utf8).write(to: wechatCache)
+
+        let planner = AppUninstallPlanner(home: root.path)
+        let qqPaths = Set(planner.plan(for: InstalledAppIndex.App(
+            bundleIdentifier: "com.tencent.qq", name: "QQ", path: "/Applications/QQ.app"
+        )).map(\.item.path))
+        XCTAssertTrue(qqPaths.contains(ProtectedPaths.normalize(qqData.deletingLastPathComponent().path)))
+
+        let wechatPaths = Set(planner.plan(for: InstalledAppIndex.App(
+            bundleIdentifier: "com.tencent.xinWeChat", name: "微信", path: "/Applications/WeChat.app"
+        )).map(\.item.path))
+        XCTAssertTrue(wechatPaths.contains(ProtectedPaths.normalize(wechatCache.deletingLastPathComponent().path)))
+    }
+
+    func testCaseVariantNameKeysDoNotProduceDuplicateCandidates() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacVitalCaseDup-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let acmeDir = root.appendingPathComponent("Library/Application Support/Acme", isDirectory: true)
+        try FileManager.default.createDirectory(at: acmeDir, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: acmeDir.appendingPathComponent("file"))
+
+        let app = InstalledAppIndex.App(
+            bundleIdentifier: "com.acme.editor",
+            name: "acme",
+            path: "/Applications/Acme.app"
+        )
+        let planned = AppUninstallPlanner(home: root.path).plan(for: app)
+        let supportMatches = planned.filter {
+            $0.kind == .support && $0.item.path.lowercased() == ProtectedPaths.normalize(acmeDir.path).lowercased()
+        }
+        XCTAssertLessThanOrEqual(supportMatches.count, 1)
+        XCTAssertEqual(supportMatches.count, 1)
     }
 
     /// Sandbox containers hold the app's own documents. They must never be

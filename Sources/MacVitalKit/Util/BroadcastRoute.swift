@@ -26,7 +26,10 @@ public enum BroadcastRoute: Equatable, Sendable {
         // An empty token means no broadcast is running. Comparing against it
         // would make every request match.
         guard !token.isEmpty else { return .reject }
-        guard let line = request.split(separator: "\r\n", maxSplits: 1).first else { return .reject }
+        guard let rawLine = request.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first else {
+            return .reject
+        }
+        let line = rawLine.hasSuffix("\r") ? rawLine.dropLast() : rawLine
 
         let fields = line.split(separator: " ")
         guard fields.count >= 2, fields[0] == "GET" else { return .reject }
@@ -56,5 +59,91 @@ public enum BroadcastRoute: Equatable, Sendable {
 
     public static func makeToken() -> String {
         String((0..<8).map { _ in tokenAlphabet.randomElement()! })
+    }
+}
+
+/// Tracks repeated rejected requests per remote host to slow down token
+/// guessing on a shared LAN.
+public struct BroadcastRateLimiter: Sendable {
+    public let maxFailures: Int
+    public let window: TimeInterval
+    public let blockDuration: TimeInterval
+    public let maxTrackedHosts: Int
+
+    private struct Entry: Sendable {
+        var failures: [Date] = []
+        var blockedUntil: Date?
+        var lastSeen: Date
+    }
+
+    private var entries: [String: Entry] = [:]
+
+    public init(
+        maxFailures: Int = 12,
+        window: TimeInterval = 60,
+        blockDuration: TimeInterval = 60,
+        maxTrackedHosts: Int = 256
+    ) {
+        self.maxFailures = max(1, maxFailures)
+        self.window = max(1, window)
+        self.blockDuration = max(1, blockDuration)
+        self.maxTrackedHosts = max(1, maxTrackedHosts)
+    }
+
+    public mutating func isBlocked(_ host: String, now: Date = Date()) -> Bool {
+        guard var entry = entries[host] else { return false }
+        if let blockedUntil = entry.blockedUntil {
+            if now < blockedUntil {
+                entry.lastSeen = now
+                entries[host] = entry
+                return true
+            }
+            entry.blockedUntil = nil
+            entry.failures.removeAll()
+            entries[host] = entry
+        }
+        return false
+    }
+
+    public mutating func recordFailure(_ host: String, now: Date = Date()) {
+        prune(now: now)
+        var entry = entries[host] ?? Entry(lastSeen: now)
+        let cutoff = now.addingTimeInterval(-window)
+        entry.failures.removeAll { $0 < cutoff }
+        entry.failures.append(now)
+        entry.lastSeen = now
+        if entry.failures.count >= maxFailures {
+            entry.blockedUntil = now.addingTimeInterval(blockDuration)
+            entry.failures.removeAll()
+        }
+        if entries[host] == nil, entries.count >= maxTrackedHosts {
+            evictOldest()
+        }
+        entries[host] = entry
+    }
+
+    public mutating func recordSuccess(_ host: String) {
+        entries.removeValue(forKey: host)
+    }
+
+    public mutating func reset() {
+        entries.removeAll()
+    }
+
+    private mutating func prune(now: Date) {
+        let cutoff = now.addingTimeInterval(-window)
+        entries = entries.filter { _, entry in
+            if let blockedUntil = entry.blockedUntil {
+                return now < blockedUntil
+            }
+            return entry.failures.contains { $0 >= cutoff }
+        }
+    }
+
+    private mutating func evictOldest() {
+        guard let oldest = entries.min(by: { $0.value.lastSeen < $1.value.lastSeen })?.key else {
+            return
+        }
+        entries.removeValue(forKey: oldest)
     }
 }

@@ -176,14 +176,14 @@ final class ScanViewModel {
         guard phase == .results, !findings.isEmpty else { return }
         let generation = scanGeneration
         let rules = environment.rules
-        let quarantineRoot = environment.quarantineRoot
+        let selfProtectedPrefixes = environment.selfProtectedPrefixes
         let snapshot = findings
 
         let updated: [Finding] = await Task.detached(priority: .userInitiated) {
             let engine = RuleEngine(
                 rules: rules,
                 processIndex: RunningProcessIndex.snapshot(),
-                selfProtectedPrefixes: [quarantineRoot]
+                selfProtectedPrefixes: selfProtectedPrefixes
             )
             return snapshot.map { finding in
                 var revised = finding
@@ -278,6 +278,18 @@ final class ScanViewModel {
                 findings: snapshot.filter { removedPaths.contains($0.item.path) }
             )
         }
+
+        await environment.history.record(OperationHistoryEntry(
+            kind: .cleanup,
+            succeededCount: outcome.removed.count,
+            skippedCount: outcome.skipped.count,
+            bytes: outcome.quarantinedBytes,
+            items: outcome.removed.map {
+                OperationHistoryItem(displayName: $0.displayName, redactedPath: $0.originalPath, outcome: "已隔离")
+            } + outcome.skipped.map {
+                OperationHistoryItem(displayName: $0.item.displayName, redactedPath: $0.item.path, outcome: "跳过", detail: $0.reason)
+            }
+        ))
 
         await environment.refreshQuarantine()
         // The quarantine total just changed and the dashboard shows it. Free

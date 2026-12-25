@@ -11,11 +11,14 @@ final class AppEnvironment {
     let permissions = PermissionsCoordinator()
     let rules = RuleIndex()
     let quarantine: QuarantineStore
+    let history = OperationHistoryStore()
     let helper = HelperClient()
 
     var helperStatus: HelperStatus = .notRegistered
+    var helperErrorMessage: String?
     var quarantineBytes: Int64 = 0
     var quarantineRecords: [QuarantineRecord] = []
+    var quarantineHealth: QuarantineHealth = .healthy
 
     private(set) var quarantineRoot: String
 
@@ -25,7 +28,9 @@ final class AppEnvironment {
 
     let networkSpeeds = NetworkSpeedMonitor()
     let screenPen = ScreenPenController()
-    let whiteboard = WhiteboardViewModel()
+    let whiteboard = WhiteboardViewModel(
+        storageDirectory: WhiteboardViewModel.defaultStorageDirectory()
+    )
     let screenshots = ScreenshotService()
     let recorder = ScreenRecorder()
     let live = LiveBroadcaster()
@@ -62,15 +67,25 @@ final class AppEnvironment {
         // workaround existed only because of the old model's defect.
     }
 
+    var selfProtectedPrefixes: [String] {
+        RuleEngine.defaultSelfProtectedPrefixes(quarantineRoot: quarantineRoot)
+    }
+
     var coordinator: CleanupCoordinator {
-        CleanupCoordinator(rules: rules, store: quarantine, helper: helper)
+        CleanupCoordinator(
+            rules: rules,
+            store: quarantine,
+            helper: helper,
+            selfProtectedPrefixes: selfProtectedPrefixes
+        )
     }
 
     func makeScanEngine() -> ScanEngine {
         ScanEngine(
             rules: rules,
             advisor: CompositeAdvisor(primary: settings.makeAdvisor()),
-            quarantineRoot: quarantineRoot
+            quarantineRoot: quarantineRoot,
+            selfProtectedPrefixes: selfProtectedPrefixes
         )
     }
 
@@ -185,6 +200,7 @@ final class AppEnvironment {
     }
 
     func refreshQuarantine() async {
+        quarantineHealth = await quarantine.health()
         quarantineRecords = await quarantine.allRecords()
         quarantineBytes = await quarantine.totalBytes()
     }
@@ -194,10 +210,17 @@ final class AppEnvironment {
     /// Only ever called from an explicit user action — registering pops a
     /// system dialog, and popping one unprompted is how apps get uninstalled.
     func installHelper() {
+        helperErrorMessage = nil
+        guard HelperClient.isSupportedByThisBuild else {
+            helperStatus = helper.status()
+            helperErrorMessage = HelperError.unverifiedHelper.errorDescription
+            return
+        }
         do {
             try helper.register()
         } catch {
             Log.app.error("helper registration failed: \(error.localizedDescription, privacy: .public)")
+            helperErrorMessage = "安装特权助手失败：\(error.localizedDescription)"
         }
         helperStatus = helper.status()
         if helperStatus == .requiresApproval {
@@ -206,11 +229,18 @@ final class AppEnvironment {
     }
 
     func removeHelper() async {
-        try? await helper.uninstall()
+        helperErrorMessage = nil
+        do {
+            try await helper.uninstall()
+        } catch {
+            Log.app.error("helper uninstall failed: \(error.localizedDescription, privacy: .public)")
+            helperErrorMessage = "卸载特权助手失败：\(error.localizedDescription)"
+        }
         helperStatus = helper.status()
     }
 
     func refreshHelperStatus() {
+        helperErrorMessage = nil
         helperStatus = helper.status()
     }
 }

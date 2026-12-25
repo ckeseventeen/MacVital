@@ -63,10 +63,30 @@ public struct QuarantineRecord: Identifiable, Codable, Hashable, Sendable {
     public var isExpired: Bool { Date() >= purgeAfter }
 
     public var daysRemaining: Int {
-        max(0, Calendar.current.dateComponents([.day], from: Date(), to: purgeAfter).day ?? 0)
+        daysRemaining(relativeTo: Date())
+    }
+
+    public func daysRemaining(relativeTo now: Date) -> Int {
+        let remaining = purgeAfter.timeIntervalSince(now)
+        guard remaining > 0 else { return 0 }
+        return Int(ceil(remaining / 86_400))
+    }
+
+    public func remainingDescription(relativeTo now: Date = Date()) -> String {
+        let remaining = purgeAfter.timeIntervalSince(now)
+        if remaining <= 0 { return "即将清除" }
+        if remaining < 3_600 { return "不到 1 小时后清除" }
+        if remaining < 86_400 { return "\(Int(ceil(remaining / 3_600))) 小时后清除" }
+        return "\(daysRemaining(relativeTo: now)) 天后清除"
     }
 
     public var abbreviatedOriginalPath: String { PathRedaction.abbreviate(originalPath) }
+}
+
+/// Read-only health state of the quarantine store's manifest.
+public enum QuarantineHealth: Equatable, Sendable {
+    case healthy
+    case manifestCorrupted(reason: String, backupPath: String?)
 }
 
 /// Why a record cannot be restored or purged right now.
@@ -106,7 +126,7 @@ public enum RecordBlocker: Equatable, Sendable {
                  + "要么是个没有写权限的非空目录（应用的自我保护或系统只读资源都会这样）。"
                  + "因此它既删不掉也还原不了。在访达中打开后，用 chmod u+w 或 chmod -a# 0 处理该路径。"
         case .privilegedHelperUnavailable:
-            return "这一项位于系统目录，需要特权助手。当前构建是自签名的，无法使用助手"
+            return "这一项位于系统目录，需要特权助手。当前构建未使用 Developer ID 证书签名，无法使用助手"
                  + "（需要 Developer ID 签名的构建）。请在访达中手动处理。"
         }
     }

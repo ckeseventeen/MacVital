@@ -135,15 +135,29 @@ final class LaunchItemAttributionTests: XCTestCase {
     /// its orphaned helper, and counting that would have the two vouch for each
     /// other indefinitely — neither would ever be reported.
     func testHelperReferencedByALiveDaemonIsRecognised() throws {
-        let directory = "/Library/LaunchDaemons"
-        let live = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
-            .filter { $0.hasSuffix(".plist") }
-            .map { (directory as NSString).appendingPathComponent($0) }
-            .first { LaunchItemAttribution.belongsToAnInstalledApp(plist: $0) }
+        let daemonsDir = sandbox.appendingPathComponent("LaunchDaemons", isDirectory: true)
+        try FileManager.default.createDirectory(at: daemonsDir, withIntermediateDirectories: true)
 
-        let plist = try XCTUnwrap(live, "no launch daemon owned by an installed app on this machine")
-        let target = try XCTUnwrap(LaunchItemAttribution.program(atPlist: plist))
-        XCTAssertTrue(LaunchItemAttribution.isReferencedByALiveLaunchItem(target))
+        let liveBinary = try makeExecutable("LiveApp.app/Contents/MacOS/LiveDaemon")
+        let bareBinary = try makeExecutable("PrivilegedHelperTools/com.acme.orphan")
+
+        let livePlist = daemonsDir.appendingPathComponent("com.acme.live.plist")
+        let liveData = try PropertyListSerialization.data(
+            fromPropertyList: ["Label": "com.acme.live", "Program": liveBinary.path],
+            format: .xml, options: 0
+        )
+        try liveData.write(to: livePlist)
+
+        let orphanPlist = daemonsDir.appendingPathComponent("com.acme.orphan.plist")
+        let orphanData = try PropertyListSerialization.data(
+            fromPropertyList: ["Label": "com.acme.orphan", "Program": bareBinary.path],
+            format: .xml, options: 0
+        )
+        try orphanData.write(to: orphanPlist)
+
+        let prefixes = LaunchItemAttribution.liveTargetPrefixes(in: [daemonsDir.path])
+        XCTAssertTrue(prefixes.contains(ProtectedPaths.normalize(liveBinary.path)))
+        XCTAssertFalse(prefixes.contains(ProtectedPaths.normalize(bareBinary.path)))
     }
 
     // MARK: - Liveness

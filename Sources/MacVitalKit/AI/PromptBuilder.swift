@@ -4,7 +4,7 @@ import Foundation
 /// so switching backends does not change what the model is asked to do.
 public enum PromptBuilder {
     public static let systemPrompt = """
-    你是 macOS 清理工具 MacVital 的文件解释器。
+    你是 macOS 清理工具 PureMark 的文件解释器。
 
     你的职责有且仅有三项：
     1. 解释：把文件路径翻译成一句普通用户能看懂的话（这是什么）。

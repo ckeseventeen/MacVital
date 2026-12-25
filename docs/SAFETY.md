@@ -18,7 +18,7 @@
 
 ---
 
-## 二、十道闸门，只降不升
+## 二、十二道闸门，只降不升
 
 [`RuleEngine.evaluate`](../Sources/MacVitalKit/Rules/RuleEngine.swift) 是唯一的准入函数。
 
@@ -29,17 +29,17 @@
 | 3 | realpath 解析；是符号链接直接拒绝 | 绝不跟随。一条匹配 `~/Library/Caches/foo` 的规则不该授权删除 foo 指向的东西 |
 | 4 | 拒绝清单（**按解析后路径**） | 符号链接不能把声称路径洗成合法路径 |
 | 5 | `st_flags`：`SF_RESTRICTED` / `UF_IMMUTABLE` / `UF_DATAVAULT` | 问文件系统本身。SIP 覆盖范围随系统版本变化，硬编码清单会过期 |
-| 6 | 自我保护前缀 | 隔离区绝不能被自己清理掉 |
+| 5b | 内容能否全部移除 | ACL 禁止删除、或非空目录不可写。**属主是别人（root）时另算**：那是权限问题不是永久问题，root 能做到，所以走特权助手而不是拒绝 |
+| 6 | 自我保护前缀 | 隔离区、`Application Support/MacVital` 和 App 自身绝不能被清理掉 |
 | 7 | 敏感用户目录 | 文稿/桌面/下载/图片默认禁止，除非规则显式 `allowedInUserData` |
 | 8 | 路径必须仍匹配声称的规则模式 | 这道检查是「读规则就能知道它最多能删什么」成立的原因 |
 | 9 | 占用检测 | 删正在被编译器写入的目录会毁掉构建；删运行中 App 的容器会丢它的状态 |
 | 10 | 是否需要 root | 决定走不走特权助手。**只有 `requiresPrivilege` 规则能走**——Helper 也只认这些规则，把别的路径递过去必然被它拒绝 |
-| 5c | 内容能否全部移除 | ACL 禁止删除、或非空目录不可写。**属主是别人（root）时另算**：那是权限问题不是永久问题，root 能做到，所以走特权助手而不是拒绝 |
 | 10b | 当前用户能否 unlink | 非特权规则的路径若连父目录都不可写，直接拒绝（`notRemovableByUser`）。root 在这里不是答案，说实话比给一个必然失败的按钮好 |
 
 **每道检查只能降级，没有任何一道能把 deny 变回 allow。**
 
-第 10 条的两侧必须一致：`RuleEngine` 判定「走特权助手」的条件，和 `HelperService.validatedRemovalDestination` 接受路径的条件，是同一个 `requiresPrivilege` 谓词。两边一旦分叉，用户看到的就是一个每次都失败的按钮——`PrivilegeRoutingTests` 锁住这一点。
+第 10 条的两侧必须一致：`RuleEngine` 判定「走特权助手」的条件，和 `HelperPolicy.validateRulePath` 接受路径的条件，是同一个 `requiresPrivilege` 谓词。两边一旦分叉，用户看到的就是一个每次都失败的按钮——`PrivilegeRoutingTests` 锁住这一点。
 
 ### 跑两遍
 
@@ -91,18 +91,19 @@
 
 ### Helper 假设客户端是敌对的
 
-- 同一份 `RuleCatalog` 在 root 侧**再跑一遍**
+- 同一份 `RuleCatalog` 在 root 侧**再跑一遍**（由可单测的 [`HelperPolicy`](../Sources/MacVitalKit/XPC/HelperPolicy.swift) 执行）
 - 只接受能被 `requiresPrivilege` 规则匹配的路径（目前 8 条，全在测试显式列出的系统根下）
 - 每条 XPC 连接绑定 `effectiveUserIdentifier`；隔离区必须精确位于系统账户记录的该用户 home 下、由该用户拥有，且祖先目录不能是符号链接
 - 移动先进入 root 专属暂存区，再通过目录描述符和 `renameatx_np(...NOFOLLOW...)` 发布；回滚失败时保留暂存区，绝不清除用户数据
 - 特权隔离容器保持 root 所有且权限为 `0700`，并用扩展属性密封原路径；还原前必须同时验证容器、载荷和原路径凭据
 - `purge` 只接受 `Items/<UUID>` 形状、由 Helper 创建并密封的完整容器，递归删除锚定在已打开的 `Items` 描述符下
+- 无活跃 XPC 操作 30 秒后，由 [`IdleShutdownMonitor`](../Sources/MacVitalKit/XPC/IdleShutdownMonitor.swift) 主动退出，避免 root 进程长期常驻
 
 ### 连接认证
 
 用 macOS 13+ 的 `setConnectionCodeSigningRequirement`，不碰 `auditToken` 私有 API。
 
-要求串从**运行中二进制自己的 team identifier** 推导。签名不一致的构建互相连不上。拿不到 team id 时 **Helper 直接 `exit(EXIT_FAILURE)`，而不是降级放行**——未签名构建下没有任何办法认证调用方，那就不提供服务。
+要求串从**运行中二进制自己的 Developer ID 证书和 team identifier** 推导（`CodeSignature.isDeveloperIDSigned()` 明确拒绝 ad-hoc、自签名和 Apple Development 证书）。签名不一致的构建互相连不上。校验不通过时 **Helper 直接 `exit(EXIT_FAILURE)`，而不是降级放行**——非 Developer ID 构建下没有任何办法严格认证调用方，那就不提供服务。
 
 ---
 
@@ -148,6 +149,6 @@
 - **动拒绝清单**：见第三节。加第三个例外前先确认真的没有别的做法。
 - **加 UI 颜色/样式**：放在 App 层。`MacVitalKit` 是安全核心，不依赖 SwiftUI，规则引擎不该有任何东西能依赖一个颜色。
 
-测试跑 `make test`：247 个核心及网卡路由测试，另有 3 个不启动应用的绘图业务测试。
+测试跑 `make test`：303 个核心及网卡路由测试，另有 12 个不启动应用的绘图与白板业务测试。
 
 还原和清除必须先持久化操作标记，标记写入失败时恢复内存状态，保持记录可见且可重试；到期清扫每项执行前重新检查正在进行的操作，避免等待助手期间与还原重叠。

@@ -68,12 +68,25 @@ struct JunkCleanerPage: View {
                     Button("重新扫描") { Task { await model.startScan() } }
                 }
             } else if model.phase == .results {
-                ContentUnavailableView {
-                    Label("没有发现可清理的内容", systemImage: "checkmark.seal")
-                } description: {
-                    Text("这次扫描的范围里没有找到符合清理规则的项目。")
-                } actions: {
-                    Button("重新扫描") { Task { await model.startScan() } }
+                if !model.scanWarnings.isEmpty {
+                    let title = model.scanWarnings.contains { $0.contains("权限") }
+                        ? "部分目录因权限受限未扫描"
+                        : "扫描未完整完成"
+                    ContentUnavailableView {
+                        Label(title, systemImage: "exclamationmark.triangle.fill")
+                    } description: {
+                        Text(model.scanWarnings.joined(separator: "\n"))
+                    } actions: {
+                        Button("重新扫描") { Task { await model.startScan() } }
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label("没有发现可清理的内容", systemImage: "checkmark.seal")
+                    } description: {
+                        Text("这次扫描的范围里没有找到符合清理规则的项目。")
+                    } actions: {
+                        Button("重新扫描") { Task { await model.startScan() } }
+                    }
                 }
             } else {
                 ContentUnavailableView {

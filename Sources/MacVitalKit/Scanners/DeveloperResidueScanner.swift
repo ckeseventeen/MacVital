@@ -36,8 +36,8 @@ public struct DeveloperResidueScanner: Scanner {
                 fraction: Double(index) / Double(max(rules.count, 1)) * 0.5
             ))
 
-            for url in expand(rule: rule) {
-                guard let item = makeItem(url: url, rule: rule) else { continue }
+            for url in expand(rule: rule, issues: context.issues) {
+                guard let item = makeItem(url: url, rule: rule, issues: context.issues) else { continue }
                 items.append(item)
             }
         }
@@ -46,7 +46,7 @@ public struct DeveloperResidueScanner: Scanner {
 
     /// Turn a rule pattern into concrete paths. Only the shapes actually used
     /// in the catalog are handled: `prefix/*`, `prefix/**`, and literals.
-    private func expand(rule: CleanupRule) -> [URL] {
+    private func expand(rule: CleanupRule, issues: ScanIssueCollector) -> [URL] {
         let prefix = URL(fileURLWithPath: rule.pattern.literalPrefix)
         guard FileWalker.exists(prefix) else { return [] }
 
@@ -60,15 +60,15 @@ public struct DeveloperResidueScanner: Scanner {
         }
         // `prefix/*` — each direct child is its own unit so the user can keep
         // the DerivedData for the project they are working on.
-        return FileWalker.children(of: prefix).filter { rule.pattern.matches(ProtectedPaths.normalize($0.path)) }
+        return FileWalker.children(of: prefix, issues: issues).filter { rule.pattern.matches(ProtectedPaths.normalize($0.path)) }
     }
 
-    private func makeItem(url: URL, rule: CleanupRule) -> ScanItem? {
+    private func makeItem(url: URL, rule: CleanupRule, issues: ScanIssueCollector) -> ScanItem? {
         let attributes = FileWalker.attributes(of: url)
         let measurement = attributes.isDirectory
-            ? (try? FileWalker.measure(url))
+            ? (try? FileWalker.measure(url, issues: issues))
             : nil
-        let bytes = measurement?.bytes ?? FileWalker.size(of: url)
+        let bytes = measurement?.bytes ?? FileWalker.size(of: url, issues: issues)
         guard bytes > 0 else { return nil }
 
         return ScanItem(
@@ -127,12 +127,13 @@ public struct DeveloperResidueScanner: Scanner {
             let found = try FileWalker.findDirectories(
                 named: names,
                 under: root,
-                maxDepth: context.options.projectSearchDepth
+                maxDepth: context.options.projectSearchDepth,
+                issues: context.issues
             )
 
             for directory in found {
                 guard let rule = rulesByName[directory.lastPathComponent] else { continue }
-                guard let measurement = try? FileWalker.measure(directory), measurement.bytes > 0 else { continue }
+                guard let measurement = try? FileWalker.measure(directory, issues: context.issues), measurement.bytes > 0 else { continue }
 
                 let projectDirectory = directory.deletingLastPathComponent()
                 let evidence = rule.rebuildEvidence.first {

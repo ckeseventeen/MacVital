@@ -57,22 +57,30 @@ IDENTITY ?= MacVital Local
 
 APP := /Applications/PureMark.app
 PRODUCT := $(DERIVED)/Build/Products/$(CONFIG)/PureMark.app
+LOCAL_ARCH := $(if $(UNIVERSAL),,ONLY_ACTIVE_ARCH=YES)
+SIGNED_FLAGS := OTHER_CODE_SIGN_FLAGS="--timestamp" CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
+EXPORT_DIR := $(DERIVED)/export
+EXPORT_APP := $(EXPORT_DIR)/PureMark.app
+EXPORT_PLIST := $(DERIVED)/ExportOptions.plist
+NOTARY_ZIP := $(DERIVED)/PureMark-notarize.zip
 
 .PHONY: help project build build-signed build-selfsigned test run install \
-        verify-signing check-team clean archive lint helper-log icon
+        verify-signing check-team clean archive export notarize helper-log icon
 
 help:
-	@echo "make project        - 用 XcodeGen 生成 $(PROJECT)"
-	@echo "make build          - 编译，ad-hoc 签名（CONFIG=Release|Debug，默认 Release）"
+	@echo "make project          - 用 XcodeGen 生成 $(PROJECT)"
+	@echo "make build            - 编译，ad-hoc 签名（CONFIG=Release|Debug，默认 Release；UNIVERSAL=1 编双架构）"
 	@echo "make build-selfsigned - 用自签名证书编译（IDENTITY=证书名）"
-	@echo "make build-signed   - 用 xcconfig 里的 Developer ID 签名编译"
-	@echo "make install        - 安装到 $(APP) 并校验签名（默认 Release）"
-	@echo "make verify-signing - 检查某个 .app 是否真的签过（APP=路径）"
-	@echo "make test           - 跑 MacVitalKit 单元测试（不签名，见 Makefile 注释）"
-	@echo "make run            - 编译并启动 App（特权助手不可用）"
-	@echo "make archive        - Release 归档，供签名/公证"
-	@echo "make helper-log     - 跟踪特权助手日志"
-	@echo "make clean          - 清理生成物"
+	@echo "make build-signed     - 用 xcconfig 里的 Developer ID 签名编译"
+	@echo "make install          - 安装到 $(APP) 并校验签名（默认 Release）"
+	@echo "make verify-signing   - 检查某个 .app 是否真的签过（APP=路径）"
+	@echo "make test             - 跑 MacVitalKit 与 AppLogic 单元测试（不签名，见 Makefile 注释）"
+	@echo "make run              - 编译并启动 App（特权助手不可用）"
+	@echo "make archive          - Release 归档（需要真实 Developer ID Team ID）"
+	@echo "make export           - 从归档导出 Developer ID .app"
+	@echo "make notarize         - 公证并装订票据（NOTARY_PROFILE=keychain-profile）"
+	@echo "make helper-log       - 跟踪特权助手日志"
+	@echo "make clean            - 清理生成物"
 
 project:
 	@command -v xcodegen >/dev/null || { echo "缺少 xcodegen：brew install xcodegen"; exit 1; }
@@ -80,7 +88,7 @@ project:
 
 build: project
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration $(CONFIG) \
-		-derivedDataPath $(DERIVED) $(ADHOC) build
+		-derivedDataPath $(DERIVED) $(ADHOC) $(LOCAL_ARCH) build
 
 # Signs with a self-signed certificate. Buys a stable designated requirement —
 # so a Full Disk Access grant survives rebuilds — but NOT a working helper: a
@@ -99,7 +107,7 @@ build-selfsigned: project
 	@# `certificate leaf = H"..."` — pinned to the certificate rather than the
 	@# executable's hash, which is the entire point: TCC grants then survive a
 	@# rebuild.
-	@security find-identity -p codesigning | grep -q "$(IDENTITY)" || { \
+	@security find-identity -p codesigning | grep -Fq -- "\"$(IDENTITY)\"" || { \
 		echo ""; \
 		echo "钥匙串里没有代码签名证书 \"$(IDENTITY)\"。"; \
 		echo "这个证书要在图形界面里建，命令行代替不了（约两分钟，只做一次）："; \
@@ -121,30 +129,27 @@ build-selfsigned: project
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration $(CONFIG) \
 		-derivedDataPath $(DERIVED) CODE_SIGN_IDENTITY="$(IDENTITY)" \
 		CODE_SIGNING_REQUIRED=YES CODE_SIGNING_ALLOWED=YES \
-		DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build
+		DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= $(LOCAL_ARCH) build
 
-# The team ID lives in two files and they must agree: the xcconfig drives code
-# signing, the helper's Info.plist drives SMAuthorizedClients. Disagreement
-# makes the helper reject every connection with no obvious error, so check it
-# here rather than letting it become a debugging session.
+# Config/Shared.xcconfig is now the single source of truth for MACVITAL_TEAM_ID
+# (SMAppService does not rely on legacy SMAuthorizedClients). Validate its format
+# and reject the placeholder before running a signed build or archive.
 check-team:
 	@xc=$$(sed -n 's/^MACVITAL_TEAM_ID *= *//p' Config/Shared.xcconfig | tr -d ' '); \
-	pl=$$(sed -n 's/.*subject.OU\] *= *"\([A-Z0-9]*\)".*/\1/p' Sources/MacVitalHelper/Info.plist); \
-	if [ "$$xc" = "ABCDE12345" ]; then \
-		echo "MACVITAL_TEAM_ID 还是占位值 ABCDE12345。"; \
-		echo "改 Config/Shared.xcconfig 和 Sources/MacVitalHelper/Info.plist，见 docs/SIGNING.md。"; exit 1; fi; \
-	if [ "$$xc" != "$$pl" ]; then \
-		echo "team ID 不一致：xcconfig=$$xc  Info.plist=$$pl"; \
-		echo "两处必须相同，否则助手会拒绝每一个连接。"; exit 1; fi; \
-	echo "team ID 一致：$$xc"
+	if [ -z "$$xc" ] || [ "$$xc" = "ABCDE12345" ]; then \
+		echo "MACVITAL_TEAM_ID 未设置或仍是占位值 ABCDE12345。"; \
+		echo "请编辑 Config/Shared.xcconfig，说明见 docs/SIGNING.md。"; exit 1; fi; \
+	if ! printf '%s\n' "$$xc" | grep -Eq '^[A-Z0-9]{10}$$'; then \
+		echo "MACVITAL_TEAM_ID 格式无效：$$xc（应为 10 位大写字母或数字）。"; exit 1; fi; \
+	echo "team ID 有效：$$xc"
 
 # Needs a Developer ID Application identity in the keychain and the real team
 # ID in Config/Shared.xcconfig. This is the only way to exercise the Helper:
 # the XPC requirement strings are derived from the running binary's own team
-# identifier, so an unsigned build cannot talk to it.
+# identifier and Developer ID chain, so other builds cannot talk to it.
 build-signed: check-team project
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration $(CONFIG) \
-		-derivedDataPath $(DERIVED) build
+		-derivedDataPath $(DERIVED) $(SIGNED_FLAGS) build
 
 # `-scheme MacVitalKitTests`, not $(SCHEME): the app scheme builds the app, and
 # an unsigned MacVital.app is the one artifact this project must never leave
@@ -176,6 +181,14 @@ install:
 	@$(MAKE) --no-print-directory verify-signing APP="$(PRODUCT)"
 	pkill -f "PureMark.app/Contents/MacOS/PureMark" 2>/dev/null || true
 	pkill -f "MacVital.app/Contents/MacOS/MacVital" 2>/dev/null || true
+	@for _ in 1 2 3 4 5 6; do \
+		if pgrep -f "PureMark.app/Contents/MacOS/PureMark" >/dev/null 2>&1 \
+			|| pgrep -f "MacVital.app/Contents/MacOS/MacVital" >/dev/null 2>&1; then \
+			sleep 0.5; \
+		else \
+			break; \
+		fi; \
+	done
 	rm -rf "$(APP)"
 	rm -rf "/Applications/MacVital.app"
 	ditto "$(PRODUCT)" "$(APP)"
@@ -204,14 +217,14 @@ install:
 	@# harmless — and `make build` leaves one in build/ every single time.
 	@installed=$$(codesign -d -r- "$(APP)" 2>&1 | sed -n 's/^#* *designated => //p'); \
 	bad=$$(mdfind "kMDItemCFBundleIdentifier == 'com.macvital.MacVital'" 2>/dev/null \
-		| grep -v "^$(APP)$$" \
+		| grep -Fxv -- "$(APP)" \
 		| while IFS= read -r other; do \
 			req=$$(codesign -d -r- "$$other" 2>&1 | sed -n 's/^#* *designated => //p'); \
 			[ "$$req" = "$$installed" ] || echo "$$other"; \
 		done); \
 	if [ -n "$$bad" ]; then \
 		echo; \
-		echo "⚠ 机器上还有 MacVital.app 声明同一个 bundle id，且签名 requirement 与刚装的这份不同："; \
+		echo "⚠ 机器上还有 PureMark.app 声明同一个 bundle id，且签名 requirement 与刚装的这份不同："; \
 		echo "$$bad" | sed 's/^/    /'; \
 		echo "  系统可能拿它们去校验权限，表现就是权限勾了也没用。建议删掉。"; \
 	fi
@@ -231,9 +244,27 @@ verify-signing:
 	@# first printed a cheerful "✓ 签名有效：" followed by nothing.
 	@echo "✓ 签名有效：$$(codesign -d -r- "$(APP)" 2>&1 | sed -n 's/^#* *designated => //p')"
 
-archive: project
+archive: check-team project
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Release \
-		-archivePath $(DERIVED)/PureMark.xcarchive archive
+		-archivePath $(DERIVED)/PureMark.xcarchive $(SIGNED_FLAGS) archive
+
+export: archive
+	@team=$$(sed -n 's/^MACVITAL_TEAM_ID *= *//p' Config/Shared.xcconfig | tr -d ' '); \
+	sed "s/MACVITAL_TEAM_ID_PLACEHOLDER/$$team/" Config/ExportOptions.plist > "$(EXPORT_PLIST)"
+	rm -rf "$(EXPORT_DIR)"
+	xcodebuild -exportArchive -archivePath $(DERIVED)/PureMark.xcarchive \
+		-exportPath "$(EXPORT_DIR)" -exportOptionsPlist "$(EXPORT_PLIST)"
+
+notarize: export
+	@test -n "$(NOTARY_PROFILE)" || { \
+		echo "请指定 NOTARY_PROFILE=<keychain-profile>（先用 xcrun notarytool store-credentials 保存凭据）。"; \
+		exit 1; }
+	rm -f "$(NOTARY_ZIP)"
+	ditto -c -k --keepParent "$(EXPORT_APP)" "$(NOTARY_ZIP)"
+	xcrun notarytool submit "$(NOTARY_ZIP)" --keychain-profile "$(NOTARY_PROFILE)" --wait
+	xcrun stapler staple "$(EXPORT_APP)"
+	xcrun stapler validate "$(EXPORT_APP)"
+	spctl --assess --type execute --verbose "$(EXPORT_APP)"
 
 # Regenerate the app icon from Tools/MakeAppIcon.swift: the Icon Composer
 # document (AppIcon.icon, what Xcode 26+ builds from) and the flat .appiconset

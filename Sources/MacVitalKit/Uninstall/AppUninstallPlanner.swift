@@ -67,41 +67,34 @@ public struct AppUninstallPlanner: Sendable {
 
     // MARK: - Plan
 
-    public func plan(
-        for app: InstalledAppIndex.App,
-        installedApps: [InstalledAppIndex.App] = []
-    ) -> [Candidate] {
-        var candidates: [Candidate] = []
-        var seen = Set<String>()
-        let siblingIdentifiers = Set(
-            installedApps
-                .map { $0.bundleIdentifier.lowercased() }
-                .filter { $0 != app.bundleIdentifier.lowercased() }
-        )
+    private struct SeenPaths {
+        private var exact = Set<String>()
+        private var byLowercase: [String: [(dev: dev_t, ino: ino_t)]] = [:]
 
-        func add(_ path: String, kind: Kind, ruleID: String) {
+        mutating func insert(_ path: String) -> Bool {
             let normalized = ProtectedPaths.normalize(path)
-            guard seen.insert(normalized).inserted else { return }
-            guard fileManager.fileExists(atPath: normalized) else { return }
-            guard let item = makeItem(path: normalized, kind: kind, ruleID: ruleID, app: app) else { return }
-            candidates.append(Candidate(item: item, kind: kind))
+            if exact.contains(normalized) { return false }
+
+            var info = stat()
+            let hasStat = lstat(normalized, &info) == 0
+            let lower = normalized.lowercased()
+            if hasStat,
+               let entries = byLowercase[lower],
+               entries.contains(where: { $0.dev == info.st_dev && $0.ino == info.st_ino }) {
+                exact.insert(normalized)
+                return false
+            }
+
+            exact.insert(normalized)
+            if hasStat {
+                byLowercase[lower, default: []].append((info.st_dev, info.st_ino))
+            }
+            return true
         }
+    }
 
-        // 1. The bundle itself.
-        let bundlePath = ProtectedPaths.normalize(app.path)
-        add(bundlePath, kind: .bundle, ruleID: Self.bundleRuleID(for: bundlePath, home: home))
-
-        // 2. Everything keyed on the bundle identifier.
-        //
-        // Every one of these is a *prefix* search, not an exact path. An app
-        // does not occupy one directory per location: it occupies its own
-        // identifier plus one per extension — `com.acme.App.FinderSync`,
-        // `com.acme.App.WidgetExtension`, `com.acme.App.helper` — and the
-        // sandbox creates a container and a scripts directory for each of
-        // them. Measured against real apps, exact matching found roughly a
-        // quarter of what was actually on disk; the rest was extensions.
-        let id = app.bundleIdentifier
-        let identifierLocations: [(String, Kind, String)] = [
+    static func identifierLocations(home: String) -> [(String, Kind, String)] {
+        [
             ("\(home)/Library/Application Support",       .support,    "residue.applicationSupport"),
             ("\(home)/Library/Caches",                    .cache,      "cache.userCaches"),
             ("\(home)/Library/Preferences",               .preference, "residue.preferences"),
@@ -132,7 +125,59 @@ public struct AppUninstallPlanner: Sendable {
             // exempts exactly this directory from the /private/var/db deny.
             ("/private/var/db/receipts",                  .receipt,    "uninstall.installerReceipt"),
         ]
-        for (directory, kind, ruleID) in identifierLocations {
+    }
+
+    static let emittedRuleIDs: Set<String> = {
+        var ids: Set<String> = [
+            "uninstall.appBundle",
+            "uninstall.rootAppBundle",
+            "uninstall.userAppBundle",
+            "residue.crashReports",
+        ]
+        for (_, _, ruleID) in identifierLocations(home: "~") {
+            ids.insert(ruleID)
+        }
+        for location in RuleCatalog.pluginLocations {
+            ids.insert("residue.plugin.\(location.suffix)")
+        }
+        return ids
+    }()
+
+    public func plan(
+        for app: InstalledAppIndex.App,
+        installedApps: [InstalledAppIndex.App] = []
+    ) -> [Candidate] {
+        var candidates: [Candidate] = []
+        var seen = SeenPaths()
+        let siblingIdentifiers = Set(
+            installedApps
+                .map { $0.bundleIdentifier.lowercased() }
+                .filter { $0 != app.bundleIdentifier.lowercased() }
+        )
+
+        func add(_ path: String, kind: Kind, ruleID: String) {
+            let normalized = ProtectedPaths.normalize(path)
+            guard seen.insert(normalized) else { return }
+            guard fileManager.fileExists(atPath: normalized) else { return }
+            guard let item = makeItem(path: normalized, kind: kind, ruleID: ruleID, app: app) else { return }
+            candidates.append(Candidate(item: item, kind: kind))
+        }
+
+        // 1. The bundle itself.
+        let bundlePath = ProtectedPaths.normalize(app.path)
+        add(bundlePath, kind: .bundle, ruleID: Self.bundleRuleID(for: bundlePath, home: home))
+
+        // 2. Everything keyed on the bundle identifier.
+        //
+        // Every one of these is a *prefix* search, not an exact path. An app
+        // does not occupy one directory per location: it occupies its own
+        // identifier plus one per extension — `com.acme.App.FinderSync`,
+        // `com.acme.App.WidgetExtension`, `com.acme.App.helper` — and the
+        // sandbox creates a container and a scripts directory for each of
+        // them. Measured against real apps, exact matching found roughly a
+        // quarter of what was actually on disk; the rest was extensions.
+        let id = app.bundleIdentifier
+        for (directory, kind, ruleID) in Self.identifierLocations(home: home) {
             addMatching(directory, identifier: id, kind: kind, ruleID: ruleID,
                         siblingIdentifiers: siblingIdentifiers,
                         into: &candidates, seen: &seen, app: app)
@@ -209,7 +254,7 @@ public struct AppUninstallPlanner: Sendable {
     private func addCrashReports(
         app: InstalledAppIndex.App,
         into candidates: inout [Candidate],
-        seen: inout Set<String>
+        seen: inout SeenPaths
     ) {
         let root = URL(fileURLWithPath: "\(home)/Library/Application Support/CrashReporter")
         guard fileManager.fileExists(atPath: root.path) else { return }
@@ -225,7 +270,7 @@ public struct AppUninstallPlanner: Sendable {
             guard keys.contains(stem) else { continue }
 
             let normalized = ProtectedPaths.normalize(child.path)
-            guard seen.insert(normalized).inserted else { continue }
+            guard seen.insert(normalized) else { continue }
             guard let item = makeItem(path: normalized, kind: .log, ruleID: "residue.crashReports", app: app) else { continue }
             candidates.append(Candidate(item: item, kind: .log))
         }
@@ -240,7 +285,7 @@ public struct AppUninstallPlanner: Sendable {
         ruleID: String,
         siblingIdentifiers: Set<String>,
         into candidates: inout [Candidate],
-        seen: inout Set<String>,
+        seen: inout SeenPaths,
         app: InstalledAppIndex.App
     ) {
         let root = URL(fileURLWithPath: directory)
@@ -251,7 +296,7 @@ public struct AppUninstallPlanner: Sendable {
             guard !Self.belongsToInstalledSibling(bundleID, siblingIdentifiers) else { continue }
             guard Self.name(bundleID, belongsTo: identifier) else { continue }
             let normalized = ProtectedPaths.normalize(child.path)
-            guard seen.insert(normalized).inserted else { continue }
+            guard seen.insert(normalized) else { continue }
             guard let item = makeItem(path: normalized, kind: kind, ruleID: ruleID, app: app) else { continue }
             candidates.append(Candidate(item: item, kind: kind))
         }
@@ -276,7 +321,7 @@ public struct AppUninstallPlanner: Sendable {
         identifier: String,
         siblingIdentifiers: Set<String>,
         into candidates: inout [Candidate],
-        seen: inout Set<String>,
+        seen: inout SeenPaths,
         app: InstalledAppIndex.App
     ) {
         let root = URL(fileURLWithPath: "\(home)/Library/Containers")
@@ -290,7 +335,7 @@ public struct AppUninstallPlanner: Sendable {
             guard Self.name(owner, belongsTo: identifier) else { continue }
 
             let normalized = ProtectedPaths.normalize(child.path)
-            guard seen.insert(normalized).inserted else { continue }
+            guard seen.insert(normalized) else { continue }
             guard let item = makeItem(path: normalized, kind: .container, ruleID: "residue.containers", app: app) else { continue }
             candidates.append(Candidate(item: item, kind: .container))
         }
@@ -314,8 +359,10 @@ public struct AppUninstallPlanner: Sendable {
     private func nameKeys(for app: InstalledAppIndex.App) -> [String] {
         var keys: [String] = []
         let filename = URL(fileURLWithPath: app.path).deletingPathExtension().lastPathComponent
-        for candidate in [app.name, filename] where candidate.count >= 3 {
-            if !keys.contains(candidate) { keys.append(candidate) }
+        for candidate in [app.name, filename] where candidate.count >= 2 {
+            if !keys.contains(where: { $0.caseInsensitiveCompare(candidate) == .orderedSame }) {
+                keys.append(candidate)
+            }
         }
         return keys
     }
@@ -327,7 +374,7 @@ public struct AppUninstallPlanner: Sendable {
         ruleID: String,
         siblingIdentifiers: Set<String>,
         into candidates: inout [Candidate],
-        seen: inout Set<String>,
+        seen: inout SeenPaths,
         app: InstalledAppIndex.App
     ) {
         let root = URL(fileURLWithPath: directory)
@@ -336,7 +383,7 @@ public struct AppUninstallPlanner: Sendable {
             guard !Self.belongsToInstalledSibling(child.lastPathComponent, siblingIdentifiers) else { continue }
             guard Self.name(child.lastPathComponent, belongsTo: identifier) else { continue }
             let normalized = ProtectedPaths.normalize(child.path)
-            guard seen.insert(normalized).inserted else { continue }
+            guard seen.insert(normalized) else { continue }
             guard let item = makeItem(path: normalized, kind: kind, ruleID: ruleID, app: app) else { continue }
             candidates.append(Candidate(item: item, kind: kind))
         }

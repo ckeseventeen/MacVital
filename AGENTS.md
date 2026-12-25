@@ -2,15 +2,15 @@
 
 ## Project Structure & Module Organization
 
-MacVital is a macOS 14+ SwiftUI/AppKit application generated with XcodeGen. Shared, safety-critical logic lives in `Sources/MacVitalKit/`; keep it independent of SwiftUI so both the app and privileged helper can use it. The UI and app services are under `Sources/MacVital/`, while `Sources/MacVitalHelper/` contains the root helper. Unit tests are in `Tests/MacVitalKitTests/`. Signing configuration lives in `Config/`, launchd resources in `Resources/`, and reproducible utilities in `Tools/`. Read `docs/SAFETY.md` before changing cleanup behavior and `docs/SIGNING.md` before changing entitlements, identities, or XPC setup.
+PureMark (净迹) is a macOS 14+ SwiftUI/AppKit application whose repository and build targets remain named `MacVital`, `MacVitalKit`, and `MacVitalHelper`, generated with XcodeGen. Shared, safety-critical logic lives in `Sources/MacVitalKit/`; keep it independent of SwiftUI so both the app and privileged helper can use it. The UI and app services are under `Sources/MacVital/`, while `Sources/MacVitalHelper/` contains the root helper. Unit tests live in `Tests/MacVitalKitTests/` and `Tests/MacVitalAppLogicTests/` (keep whiteboard/annotation files free of `import MacVitalKit`). Signing configuration lives in `Config/`, launchd resources in `Resources/`, and reproducible utilities in `Tools/`. Read `docs/SAFETY.md` before changing cleanup behavior and `docs/SIGNING.md` before changing entitlements, identities, or XPC setup.
 
 ## Build, Test, and Development Commands
 
 - `make project` regenerates `MacVital.xcodeproj` from `project.yml`; do not hand-edit the generated project.
-- `make test` runs the unsigned `MacVitalKitTests` XCTest scheme in isolated `build-test/` derived data.
-- `make build` creates an ad-hoc-signed Release build; use `CONFIG=Debug` when needed.
-- `make run` builds and launches the app. The privileged helper is unavailable in ad-hoc builds.
-- `make build-signed` builds with the configured Developer ID; `make verify-signing` validates an app bundle.
+- `make test` runs the unsigned `MacVitalKitTests` scheme (covering both `MacVitalKitTests` and `MacVitalAppLogicTests`) in isolated `build-test/` derived data.
+- `make build` creates an ad-hoc-signed Release build (`ONLY_ACTIVE_ARCH=YES` unless `UNIVERSAL=1`); use `CONFIG=Debug` when needed.
+- `make run` builds and launches the app. The privileged helper is unavailable in ad-hoc, self-signed, or Apple Development builds.
+- `make build-signed` builds with the configured Developer ID; `make export` exports from the Release archive; `make notarize NOTARY_PROFILE=<profile>` submits, staples, and verifies; `make verify-signing` validates an app bundle.
 - `make icon` regenerates `Sources/MacVital/Resources/AppIcon.icon` (Icon Composer, Liquid Glass) and the fallback asset-catalog PNGs from `Tools/MakeAppIcon.swift`; edit the script, not the images.
 
 Install Xcode 15+ and XcodeGen (`brew install xcodegen`) first.

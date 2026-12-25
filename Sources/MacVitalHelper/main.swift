@@ -4,21 +4,35 @@ import MacVitalKit
 /// Entry point for the privileged helper.
 ///
 /// Registered by the app through `SMAppService.daemon(plistName:)`, launched on
-/// demand by launchd, and idle-exits when nothing is talking to it. It holds no
-/// state between connections.
+/// demand by launchd, and idle-exits after 30 seconds without activity via
+/// `IdleShutdownMonitor`. It holds no state between connections.
 final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
+    private let idleMonitor: IdleShutdownMonitor
+
+    init(idleMonitor: IdleShutdownMonitor) {
+        self.idleMonitor = idleMonitor
+        super.init()
+    }
+
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        idleMonitor.touch()
         connection.exportedInterface = NSXPCInterface(with: MacVitalHelperProtocol.self)
         connection.exportedObject = HelperService(
-            clientUID: connection.effectiveUserIdentifier
+            clientUID: connection.effectiveUserIdentifier,
+            activityMonitor: idleMonitor
         )
         connection.resume()
         return true
     }
 }
 
+let idleMonitor = IdleShutdownMonitor(timeout: 30) {
+    NSLog("[MacVitalHelper] idle timeout reached; exiting")
+    exit(0)
+}
+
 let listener = NSXPCListener(machServiceName: HelperConstants.machServiceName)
-let delegate = ListenerDelegate()
+let delegate = ListenerDelegate(idleMonitor: idleMonitor)
 listener.delegate = delegate
 
 // The gate. Public API since macOS 13, and strictly better than the audit-token
@@ -32,12 +46,13 @@ if let requirement = CodeRequirement.forClient() {
     listener.setConnectionCodeSigningRequirement(requirement)
     NSLog("[MacVitalHelper] listening, client requirement pinned")
 } else {
-    // No team identifier means the helper is unsigned or ad-hoc signed. There
-    // is no way to authenticate a caller, so refuse to serve at all rather
-    // than expose root-level file operations to anything on the machine.
-    NSLog("[MacVitalHelper] refusing to start: cannot derive code signing requirement")
+    // No valid Developer ID team identifier means the helper is unsigned,
+    // ad-hoc, self-signed, or development-signed. Refuse to serve at all rather
+    // than expose root-level file operations without strict verification.
+    NSLog("[MacVitalHelper] refusing to start: cannot derive Developer ID code signing requirement")
     exit(EXIT_FAILURE)
 }
 
 listener.resume()
+idleMonitor.arm()
 RunLoop.main.run()
