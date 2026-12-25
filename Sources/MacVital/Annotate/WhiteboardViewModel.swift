@@ -10,10 +10,31 @@ import UniformTypeIdentifiers
 @Observable
 final class WhiteboardViewModel {
     struct Board: Identifiable {
-        let id = UUID()
+        let id: UUID
         var name: String
-        var objects: [AnnotationObject] = []
+        var objects: [AnnotationObject]
         var image: NSImage?
+        var canvasSize: CGSize?
+
+        init(
+            id: UUID = UUID(),
+            name: String,
+            objects: [AnnotationObject] = [],
+            image: NSImage? = nil,
+            canvasSize: CGSize? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.objects = objects
+            self.image = image
+            self.canvasSize = canvasSize
+        }
+    }
+
+    struct ExportLayout: Equatable {
+        let scale: CGFloat
+        let offset: CGPoint
+        let imageRect: CGRect?
     }
 
     private(set) var boards: [Board] = [Board(name: "白板 1")]
@@ -24,7 +45,40 @@ final class WhiteboardViewModel {
     var errorMessage: String?
     private(set) var canUndo = false
 
+    @ObservationIgnored private let store: WhiteboardStore?
     @ObservationIgnored weak var canvas: AnnotationCanvasView?
+
+    init(storageDirectory: URL? = nil) {
+        if let storageDirectory {
+            let store = WhiteboardStore(directory: storageDirectory)
+            self.store = store
+            let loaded = store.load()
+            if !loaded.boards.isEmpty {
+                self.boards = loaded.boards.map {
+                    Board(
+                        id: $0.id,
+                        name: $0.name,
+                        objects: $0.objects,
+                        image: $0.image,
+                        canvasSize: $0.canvasSize
+                    )
+                }
+            }
+            if let message = loaded.errorMessage {
+                self.errorMessage = message
+            }
+        } else {
+            self.store = nil
+        }
+    }
+
+    static func defaultStorageDirectory() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport
+            .appendingPathComponent("MacVital", isDirectory: true)
+            .appendingPathComponent("Whiteboard", isDirectory: true)
+    }
 
     var current: Board { boards[currentIndex] }
 
@@ -42,6 +96,7 @@ final class WhiteboardViewModel {
         commitCurrent()
         currentIndex = index
         loadCurrentIntoCanvas()
+        persist()
     }
 
     func addBoard() {
@@ -49,6 +104,7 @@ final class WhiteboardViewModel {
         boards.append(Board(name: "白板 \(boards.count + 1)"))
         currentIndex = boards.count - 1
         loadCurrentIntoCanvas()
+        persist()
     }
 
     func deleteCurrentBoard() {
@@ -57,11 +113,13 @@ final class WhiteboardViewModel {
             // interpretation of "delete" when only one board is left.
             boards[0] = Board(name: boards[0].name)
             loadCurrentIntoCanvas()
+            persist()
             return
         }
         boards.remove(at: currentIndex)
         currentIndex = min(currentIndex, boards.count - 1)
         loadCurrentIntoCanvas()
+        persist()
     }
 
     /// Pull whatever is on the canvas back into the board before switching
@@ -69,6 +127,9 @@ final class WhiteboardViewModel {
     private func commitCurrent() {
         guard let canvas, boards.indices.contains(currentIndex) else { return }
         boards[currentIndex].objects = canvas.document.objects
+        if canvas.bounds.width > 0, canvas.bounds.height > 0 {
+            boards[currentIndex].canvasSize = canvas.bounds.size
+        }
     }
 
     private func loadCurrentIntoCanvas() {
@@ -79,13 +140,33 @@ final class WhiteboardViewModel {
         refreshUndoState()
     }
 
+    private func persist() {
+        guard let store else { return }
+        let payload = boards.map {
+            WhiteboardStore.PersistedBoard(
+                id: $0.id,
+                name: $0.name,
+                objects: $0.objects,
+                image: $0.image,
+                canvasSize: $0.canvasSize
+            )
+        }
+        do {
+            try store.save(payload)
+        } catch {
+            errorMessage = "保存白板失败：\(error.localizedDescription)"
+        }
+    }
+
     func attach(_ canvas: AnnotationCanvasView) {
         self.canvas = canvas
+        canvas.backdropContentMode = .aspectFit
         canvas.backdrop = current.image
         canvas.document.load(current.objects)
         canvas.onChange = { [weak self] in
             self?.commitCurrent()
             self?.refreshUndoState()
+            self?.persist()
         }
         refreshUndoState()
     }
@@ -104,7 +185,12 @@ final class WhiteboardViewModel {
 
     func undo() { canvas?.undo() }
     func redo() { canvas?.redo() }
-    func clear() { canvas?.clear() }
+    func clear() {
+        canvas?.clear()
+        commitCurrent()
+        refreshUndoState()
+        persist()
+    }
 
     // MARK: - Import / export
 
@@ -121,12 +207,14 @@ final class WhiteboardViewModel {
         boards[currentIndex].image = image
         canvas?.backdrop = image
         canvas?.needsDisplay = true
+        persist()
     }
 
     func removeImage() {
         boards[currentIndex].image = nil
         canvas?.backdrop = nil
         canvas?.needsDisplay = true
+        persist()
     }
 
     /// Export the *current* board. Multi-board export goes to PDF, one page
@@ -173,15 +261,42 @@ final class WhiteboardViewModel {
 
     /// The largest centred rect of `size`'s aspect ratio that fits in `bounds`.
     private static func fit(_ size: CGSize, into bounds: CGRect) -> CGRect {
-        guard size.width > 0, size.height > 0 else { return bounds }
-        let scale = min(bounds.width / size.width, bounds.height / size.height)
-        let fitted = CGSize(width: size.width * scale, height: size.height * scale)
-        return CGRect(
-            x: bounds.midX - fitted.width / 2,
-            y: bounds.midY - fitted.height / 2,
-            width: fitted.width,
-            height: fitted.height
-        )
+        AnnotationCanvasView.aspectFitRect(for: size, in: bounds)
+    }
+
+    /// Maps the canvas viewport uniformly into `pageRect` and projects the
+    /// aspect-fitted backdrop through the same scale and offset so marks stay
+    /// aligned with the image regardless of window aspect ratio.
+    static func exportLayout(
+        sourceCanvasSize: CGSize?,
+        imageSize: CGSize?,
+        pageRect: CGRect
+    ) -> ExportLayout {
+        let canvasSize: CGSize
+        if let sourceCanvasSize, sourceCanvasSize.width > 0, sourceCanvasSize.height > 0 {
+            canvasSize = sourceCanvasSize
+        } else {
+            canvasSize = pageRect.size
+        }
+        let canvasRect = CGRect(origin: .zero, size: canvasSize)
+        let fittedCanvas = fit(canvasSize, into: pageRect)
+        let scale = fittedCanvas.width / max(canvasSize.width, 1)
+        let offset = fittedCanvas.origin
+
+        let imageRect: CGRect?
+        if let imageSize, imageSize.width > 0, imageSize.height > 0 {
+            let onCanvas = AnnotationCanvasView.aspectFitRect(for: imageSize, in: canvasRect)
+            imageRect = CGRect(
+                x: offset.x + onCanvas.minX * scale,
+                y: offset.y + onCanvas.minY * scale,
+                width: onCanvas.width * scale,
+                height: onCanvas.height * scale
+            )
+        } else {
+            imageRect = nil
+        }
+
+        return ExportLayout(scale: scale, offset: offset, imageRect: imageRect)
     }
 
     private func renderPNG(board: Board) -> Data? {
@@ -220,23 +335,27 @@ final class WhiteboardViewModel {
         return data as Data
     }
 
-    /// Objects were laid out in view coordinates; scale them onto the page so
-    /// the export matches what was drawn rather than a corner of it.
+    /// Objects were laid out in view coordinates; project both the backdrop and
+    /// the marks through the same transform so export matches what was drawn.
     private func drawBoard(_ board: Board, in rect: CGRect) {
         NSColor.white.setFill()
         rect.fill()
-        // Aspect-fit, centred. Drawing into `rect` stretched every imported
-        // image to the page, so the export did not match what was on screen.
-        if let image = board.image {
-            image.draw(in: Self.fit(image.size, into: rect), from: .zero, operation: .sourceOver, fraction: 1)
-        }
 
-        let canvasSize = canvas?.bounds.size ?? rect.size
-        let scale = min(rect.width / max(canvasSize.width, 1), rect.height / max(canvasSize.height, 1))
+        let liveSize = canvas?.bounds.size
+        let fallbackLiveSize = (liveSize.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil })
+        let layout = Self.exportLayout(
+            sourceCanvasSize: board.canvasSize ?? fallbackLiveSize,
+            imageSize: board.image?.size,
+            pageRect: rect
+        )
+        if let image = board.image, let imageRect = layout.imageRect {
+            image.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: 1)
+        }
 
         NSGraphicsContext.saveGraphicsState()
         let transform = NSAffineTransform()
-        transform.scaleX(by: scale, yBy: scale)
+        transform.translateX(by: layout.offset.x, yBy: layout.offset.y)
+        transform.scaleX(by: layout.scale, yBy: layout.scale)
         transform.concat()
         for object in board.objects { object.draw() }
         NSGraphicsContext.restoreGraphicsState()
