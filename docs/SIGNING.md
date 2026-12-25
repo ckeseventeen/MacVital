@@ -34,7 +34,7 @@ designated => cdhash H"b9920cd9…" or cdhash H"01619073…"
 > 一条命令就能区分这两种情况：
 >
 > ```bash
-> codesign --verify --deep --strict --verbose=2 /Applications/MacVital.app
+> codesign --verify --deep --strict --verbose=2 /Applications/PureMark.app
 > ```
 >
 > `code object is not signed at all` = 踩了这个坑。正常应该是 `valid on disk` + `satisfies its Designated Requirement`。
@@ -58,10 +58,10 @@ designated => cdhash H"b9920cd9…" or cdhash H"01619073…"
    - 证书类型：**代码签名**
    - 勾上「让我覆盖这些默认值」
 4. 一路下一步，钥匙串选**登录**
-5. 确认能被找到：
+5. 确认能被找到（不加 `-v`，因为未受信任的自签名根会被 `-v` 过滤掉，但 `codesign` 依然可以用它签名）：
 
 ```bash
-security find-identity -v -p codesigning
+security find-identity -p codesigning
 ```
 
 应该能看到 `MacVital Local`。然后：
@@ -79,28 +79,29 @@ make install
 
 ---
 
-## 为什么自签名证书救不了特权助手
+## 为什么自签名和开发证书救不了特权助手
 
-App 和助手之间的 XPC 连接用 `setConnectionCodeSigningRequirement` 双向校验，要求串从**运行中二进制自己的 team identifier** 推导（`CodeRequirement.teamIdentifier()`）。
+App 和助手之间的 XPC 连接用 `setConnectionCodeSigningRequirement` 双向校验，要求串从**运行中二进制自己的 Developer ID 证书与 team identifier** 推导（`CodeSignature.isDeveloperIDSigned()` + `CodeSignature.teamIdentifier()`）。
 
-**team identifier 只存在于 Apple 签发的证书里**（在 `certificate leaf[subject.OU]` 字段）。自签名证书没有这个字段，`teamIdentifier()` 返回 `nil`，助手会主动 `exit(EXIT_FAILURE)` 而不是降级放行——因为没有 team id 就没有任何办法认证调用方，那就不提供服务。这是刻意的，见 [SAFETY.md](SAFETY.md) 第四节。
+要求串明确钉死了 Apple Developer ID 证书链 OID（排除 ad-hoc、自签名以及 **Apple Development** 证书）。如果当前构建不满足要求，助手会主动 `exit(EXIT_FAILURE)` 而不是降级放行——因为没有可靠的 Developer ID 身份就没有办法严格认证调用方。这是刻意的，见 [SAFETY.md](SAFETY.md) 第四节。
 
-所以需要 root 的那 8 条规则（`/Library` 与安装回执目录下的系统级残留）在非 Developer ID 构建下**不可用**。其余全部功能不受影响。
+所以需要 root 的那 8 条规则（`/Library`、`/private/var/db/receipts` 安装回执，以及由安装器以 root 写入的 `/Applications` 应用 `uninstall.rootAppBundle`）在非 Developer ID 构建下**不可用**。其余全部功能不受影响。
 
 ---
 
 ## 配 Developer ID
 
-需要 Apple Developer Program 会员资格。拿到证书后改**两个地方，且必须一致**：
+需要 Apple Developer Program 会员资格。拿到证书后只需改**一处**（`SMAppService` 不再使用旧版 `SMJobBless` 的 `SMAuthorizedClients`）：
 
 | 文件 | 位置 |
 |---|---|
 | `Config/Shared.xcconfig` | `MACVITAL_TEAM_ID = ABCDE12345` |
-| `Sources/MacVitalHelper/Info.plist` | `SMAuthorizedClients` 里的 `certificate leaf[subject.OU] = "ABCDE12345"` |
 
-两处不一致的表现是助手拒绝每一个连接，而且不会有明显报错。`make build-signed` 会在编译前检查这两处是否都已改掉、且彼此相同，不通过会直接失败。
+`make build-signed`、`make archive`、`make export` 和 `make notarize` 会在编译前通过 `check-team` 检查该值是否已替换占位符并满足 10 位大写字母数字格式。发布构建会自动附加 `--timestamp` 并关闭 `CODE_SIGN_INJECT_BASE_ENTITLEMENTS`。
 
 ```bash
 make build-signed
-make archive        # 供 notarytool 公证
+make archive
+make export
+make notarize NOTARY_PROFILE=<keychain-profile>
 ```
