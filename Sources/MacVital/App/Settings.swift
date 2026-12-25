@@ -85,6 +85,9 @@ final class AppSettings {
     var localModelName: String {
         didSet { defaults.set(localModelName, forKey: Keys.localModelName) }
     }
+    var cloudModelName: String {
+        didSet { defaults.set(cloudModelName, forKey: Keys.cloudModelName) }
+    }
     var retentionDays: Int {
         didSet { defaults.set(retentionDays, forKey: AppSettings.retentionDaysKey) }
     }
@@ -108,6 +111,7 @@ final class AppSettings {
         static let advisorMode = "advisorMode"
         static let localModelEndpoint = "localModelEndpoint"
         static let localModelName = "localModelName"
+        static let cloudModelName = "cloudModelName"
         static let largeFileThresholdMB = "largeFileThresholdMB"
         static let projectSearchDepth = "projectSearchDepth"
         static let projectRootsRaw = "projectRootsRaw"
@@ -129,6 +133,7 @@ final class AppSettings {
         localModelEndpoint = defaults.string(forKey: Keys.localModelEndpoint)
             ?? "http://127.0.0.1:11434/api/chat"
         localModelName = defaults.string(forKey: Keys.localModelName) ?? "qwen2.5:3b"
+        cloudModelName = defaults.string(forKey: Keys.cloudModelName) ?? CloudAdvisor.defaultModel
         retentionDays = defaults.object(forKey: AppSettings.retentionDaysKey) as? Int
             ?? QuarantineStore.defaultRetentionDays
         largeFileThresholdMB = defaults.object(forKey: Keys.largeFileThresholdMB) as? Int ?? 256
@@ -165,8 +170,8 @@ final class AppSettings {
 
     var usesDefaultProjectRoots: Bool { projectRootsRaw.isEmpty }
 
-    func setCloudKey(_ key: String?) {
-        KeychainStore.set(key, for: .anthropicAPIKey)
+    func setCloudKey(_ key: String?) throws {
+        try KeychainStore.set(key, for: .anthropicAPIKey)
         hasCloudKey = KeychainStore.has(.anthropicAPIKey)
         if !hasCloudKey, advisorMode == .cloud { advisorMode = .offline }
     }
@@ -197,7 +202,9 @@ final class AppSettings {
             )
         case .cloud:
             guard let key = KeychainStore.get(.anthropicAPIKey), !key.isEmpty else { return nil }
-            return CloudAdvisor(configuration: .init(apiKey: key))
+            let trimmedModel = cloudModelName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = trimmedModel.isEmpty ? CloudAdvisor.defaultModel : trimmedModel
+            return CloudAdvisor(configuration: .init(apiKey: key, model: model))
         }
     }
 }

@@ -209,10 +209,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             diskRow.title = "可用空间　未知"
         }
 
-        let quarantined = environment?.quarantineBytes ?? 0
-        quarantineRow.title = quarantined > 0
-            ? "隔离区　\(ByteFormat.string(quarantined))"
-            : "隔离区　空"
+        if case .manifestCorrupted = environment?.quarantineHealth {
+            quarantineRow.title = "隔离区　清单异常"
+        } else {
+            let quarantined = environment?.quarantineBytes ?? 0
+            quarantineRow.title = quarantined > 0
+                ? "隔离区　\(ByteFormat.string(quarantined))"
+                : "隔离区　空"
+        }
     }
 
     // MARK: - Actions

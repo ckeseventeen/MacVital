@@ -6,11 +6,14 @@ import SwiftUI
 @MainActor
 @Observable
 final class QuarantineViewModel {
+    private(set) var health: QuarantineHealth = .healthy
     private(set) var records: [QuarantineRecord] = []
     /// Containers under `Items/` that no record points at — invisible, never
     /// restorable, never swept. See `QuarantineStore.orphanedContainers`.
     private(set) var orphans: [QuarantineStore.Orphan] = []
+    private(set) var historyEntries: [OperationHistoryEntry] = []
     var errorMessage: String?
+    var statusMessage: String?
     private(set) var busyID: UUID?
     private(set) var isPurgingAll = false
 
@@ -28,11 +31,41 @@ final class QuarantineViewModel {
     var orphanBytes: Int64 { orphans.reduce(0) { $0 + $1.sizeBytes } }
     var orphansWithContent: Int { orphans.filter { !$0.isEmpty }.count }
 
+    var isManifestCorrupted: Bool {
+        if case .manifestCorrupted = health { return true }
+        return false
+    }
+
     func reload() async {
+        health = await environment.quarantine.health()
         records = await environment.quarantine.allRecords()
         orphans = await environment.quarantine.orphanedContainers()
+        historyEntries = await environment.history.allEntries()
         await environment.refreshQuarantine()
         environment.refreshDiskSpace()
+    }
+
+    func reloadManifest() async {
+        guard !isBusy else { return }
+        health = await environment.quarantine.reloadManifest()
+        await reload()
+    }
+
+    func revealQuarantineFolder() {
+        if case .manifestCorrupted(_, let backupPath) = health,
+           let backupPath,
+           FileManager.default.fileExists(atPath: backupPath) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: backupPath)])
+            return
+        }
+        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: environment.quarantineRoot)
+    }
+
+    func copyHistoryLog() async {
+        let text = await environment.history.exportRedactedText()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        statusMessage = "已拷贝脱敏操作日志"
     }
 
     /// Collect every orphan in one go. There is nothing to choose between them
@@ -43,8 +76,23 @@ final class QuarantineViewModel {
         isReaping = true
         defer { isReaping = false }
 
-        let paths = Set(orphans.map(\.path))
+        let targetOrphans = orphans
+        let paths = Set(targetOrphans.map(\.path))
         let outcome = await environment.coordinator.discardOrphans(paths: paths)
+        let failedCount = max(0, targetOrphans.count - outcome.removed)
+        await environment.history.record(OperationHistoryEntry(
+            kind: .discardOrphans,
+            succeededCount: outcome.removed,
+            skippedCount: failedCount,
+            bytes: outcome.bytes,
+            items: targetOrphans.prefix(20).map { orphan in
+                OperationHistoryItem(
+                    displayName: orphan.name,
+                    redactedPath: orphan.path,
+                    outcome: failedCount == 0 ? "已清理" : "已尝试清理"
+                )
+            }
+        ))
         await reload()
         environment.refreshDiskSpace()
         if outcome.removed < paths.count {
@@ -78,8 +126,31 @@ final class QuarantineViewModel {
         defer { busyID = nil }
         do {
             try await environment.coordinator.restore(record)
+            await environment.history.record(OperationHistoryEntry(
+                kind: .restore,
+                succeededCount: 1,
+                skippedCount: 0,
+                bytes: record.sizeBytes,
+                items: [OperationHistoryItem(
+                    displayName: record.displayName,
+                    redactedPath: record.originalPath,
+                    outcome: "已还原"
+                )]
+            ))
             await reload()
         } catch {
+            await environment.history.record(OperationHistoryEntry(
+                kind: .restore,
+                succeededCount: 0,
+                skippedCount: 1,
+                bytes: 0,
+                items: [OperationHistoryItem(
+                    displayName: record.displayName,
+                    redactedPath: record.originalPath,
+                    outcome: "失败",
+                    detail: error.localizedDescription
+                )]
+            ))
             errorMessage = error.localizedDescription
         }
     }
@@ -91,8 +162,31 @@ final class QuarantineViewModel {
         defer { busyID = nil }
         do {
             try await environment.coordinator.purge(record)
+            await environment.history.record(OperationHistoryEntry(
+                kind: .purge,
+                succeededCount: 1,
+                skippedCount: 0,
+                bytes: record.sizeBytes,
+                items: [OperationHistoryItem(
+                    displayName: record.displayName,
+                    redactedPath: record.originalPath,
+                    outcome: "已永久删除"
+                )]
+            ))
             await reload()
         } catch {
+            await environment.history.record(OperationHistoryEntry(
+                kind: .purge,
+                succeededCount: 0,
+                skippedCount: 1,
+                bytes: 0,
+                items: [OperationHistoryItem(
+                    displayName: record.displayName,
+                    redactedPath: record.originalPath,
+                    outcome: "失败",
+                    detail: error.localizedDescription
+                )]
+            ))
             errorMessage = error.localizedDescription
         }
     }
@@ -108,13 +202,37 @@ final class QuarantineViewModel {
         errorMessage = nil
         defer { isPurgingAll = false }
         var failures: [String] = []
+        var succeeded = 0
+        var freedBytes: Int64 = 0
+        var historyItems: [OperationHistoryItem] = []
+
         for record in records {
             do {
                 try await environment.coordinator.purge(record)
+                succeeded += 1
+                freedBytes += record.sizeBytes
+                historyItems.append(OperationHistoryItem(
+                    displayName: record.displayName,
+                    redactedPath: record.originalPath,
+                    outcome: "已永久删除"
+                ))
             } catch {
                 failures.append("\(record.displayName)：\(error.localizedDescription)")
+                historyItems.append(OperationHistoryItem(
+                    displayName: record.displayName,
+                    redactedPath: record.originalPath,
+                    outcome: "失败",
+                    detail: error.localizedDescription
+                ))
             }
         }
+        await environment.history.record(OperationHistoryEntry(
+            kind: .purge,
+            succeededCount: succeeded,
+            skippedCount: failures.count,
+            bytes: freedBytes,
+            items: historyItems
+        ))
         await reload()
         if !failures.isEmpty {
             errorMessage = "有 \(failures.count) 项没有删除成功：\n"

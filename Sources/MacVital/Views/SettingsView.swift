@@ -83,6 +83,8 @@ struct GeneralSettings: View {
 struct AdvisorSettings: View {
     @Environment(AppSettings.self) private var settings
     @State private var apiKeyDraft: String = ""
+    @State private var apiKeyMessage: String?
+    @State private var apiKeyIsError = false
     @State private var localReachable: Bool?
 
     var body: some View {
@@ -131,18 +133,25 @@ struct AdvisorSettings: View {
 
             if settings.advisorMode == .cloud {
                 Section("Anthropic API") {
+                    TextField("模型名", text: Bindable(settings).cloudModelName)
                     SecureField("API Key", text: $apiKeyDraft, prompt: Text(settings.hasCloudKey ? "已保存（留空则不修改）" : "sk-ant-..."))
                     HStack {
                         Button("保存") {
-                            settings.setCloudKey(apiKeyDraft)
-                            apiKeyDraft = ""
+                            saveCloudKey()
                         }
                         .disabled(apiKeyDraft.isEmpty)
                         Button("清除", role: .destructive) {
-                            settings.setCloudKey(nil)
-                            apiKeyDraft = ""
+                            clearCloudKey()
                         }
                         .disabled(!settings.hasCloudKey)
+                        if let apiKeyMessage {
+                            Label(
+                                apiKeyMessage,
+                                systemImage: apiKeyIsError ? "exclamationmark.triangle.fill" : "checkmark.circle"
+                            )
+                            .foregroundStyle(apiKeyIsError ? .red : .green)
+                            .font(.caption)
+                        }
                     }
                     Text("Key 保存在系统钥匙串，不会写入配置文件。发送到云端的只有脱敏后的元数据：路径中的用户名会替换为 <user>，文件内容不会上传。")
                         .font(.caption)
@@ -152,6 +161,30 @@ struct AdvisorSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func saveCloudKey() {
+        do {
+            try settings.setCloudKey(apiKeyDraft)
+            apiKeyDraft = ""
+            apiKeyIsError = false
+            apiKeyMessage = "已保存到钥匙串"
+        } catch {
+            apiKeyIsError = true
+            apiKeyMessage = error.localizedDescription
+        }
+    }
+
+    private func clearCloudKey() {
+        do {
+            try settings.setCloudKey(nil)
+            apiKeyDraft = ""
+            apiKeyIsError = false
+            apiKeyMessage = "已清除"
+        } catch {
+            apiKeyIsError = true
+            apiKeyMessage = error.localizedDescription
+        }
     }
 
     private func testLocal() async {
@@ -237,14 +270,27 @@ struct SafetySettings: View {
                 LabeledContent("状态", value: environment.helperStatus.summary)
                 HStack {
                     Button("安装") { environment.installHelper() }
-                        .disabled(environment.helperStatus == .enabled)
+                        .disabled(
+                            environment.helperStatus == .enabled
+                                || environment.helperStatus == .unsupported
+                                || environment.helperStatus == .notFound
+                        )
                     Button("卸载", role: .destructive) {
                         Task { await environment.removeHelper() }
                     }
-                    .disabled(environment.helperStatus == .notRegistered)
+                    .disabled(
+                        environment.helperStatus == .notRegistered
+                            || environment.helperStatus == .unsupported
+                    )
                     Button("刷新状态") { environment.refreshHelperStatus() }
                 }
-                Text("主程序永远以普通用户身份运行。只有清理 /Library 下的系统级残留时才会调用助手，且助手会用同一套规则再校验一遍路径。")
+                if let helperError = environment.helperErrorMessage {
+                    Label(helperError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("主程序永远以普通用户身份运行。只有清理 /Library 下的系统级残留、/private/var/db/receipts 安装回执或安装器写入的 /Applications 应用（uninstall.rootAppBundle）时才会调用助手，且助手会用同一套规则再校验一遍路径。")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)

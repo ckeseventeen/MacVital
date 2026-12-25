@@ -1,6 +1,27 @@
 import Foundation
 import Security
 
+public enum KeychainError: LocalizedError, Equatable, Sendable {
+    case writeFailed(OSStatus)
+    case deleteFailed(OSStatus)
+
+    public var errorDescription: String? {
+        switch self {
+        case .writeFailed(let status):
+            return "写入钥匙串失败（\(Self.describe(status))）"
+        case .deleteFailed(let status):
+            return "删除钥匙串条目失败（\(Self.describe(status))）"
+        }
+    }
+
+    private static func describe(_ status: OSStatus) -> String {
+        if let message = SecCopyErrorMessageString(status, nil) as String? {
+            return "\(status): \(message)"
+        }
+        return "OSStatus \(status)"
+    }
+}
+
 /// The API key never touches UserDefaults or a plist. It lives in the keychain
 /// and is read on demand.
 public enum KeychainStore {
@@ -10,7 +31,7 @@ public enum KeychainStore {
         case anthropicAPIKey = "anthropic-api-key"
     }
 
-    public static func set(_ value: String?, for key: Key) {
+    public static func set(_ value: String?, for key: Key) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -21,6 +42,7 @@ public enum KeychainStore {
             let status = SecItemDelete(query as CFDictionary)
             if status != errSecSuccess, status != errSecItemNotFound {
                 Log.app.error("keychain delete failed: \(status, privacy: .public)")
+                throw KeychainError.deleteFailed(status)
             }
             return
         }
@@ -37,6 +59,7 @@ public enum KeychainStore {
         }
         if status != errSecSuccess {
             Log.app.error("keychain write failed: \(status, privacy: .public)")
+            throw KeychainError.writeFailed(status)
         }
     }
 

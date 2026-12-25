@@ -110,7 +110,7 @@ final class StartupViewModel {
         }
 
         let rules = environment.rules
-        let quarantineRoot = environment.quarantineRoot
+        let selfProtectedPrefixes = environment.selfProtectedPrefixes
 
         let loaded: [Row] = await Task.detached(priority: .userInitiated) {
             // This screen does not go through `ScanEngine`, so nothing else
@@ -124,7 +124,7 @@ final class StartupViewModel {
             let engine = RuleEngine(
                 rules: rules,
                 processIndex: processes,
-                selfProtectedPrefixes: [quarantineRoot]
+                selfProtectedPrefixes: selfProtectedPrefixes
             )
             return items.map { item in
                 let running = item.program
@@ -209,7 +209,7 @@ final class StartupViewModel {
 
     /// Open the directory these locked items live in.
     ///
-    /// The way out that the page never offered. MacVital cannot write to
+    /// The way out that the page never offered. PureMark cannot write to
     /// `/Library/LaunchDaemons` without the helper, but Finder can — it asks
     /// for an administrator password and moves the file. "需要管理员权限，
     /// 然后又授权不了" was an accurate reading of a screen that showed a wall
@@ -252,6 +252,17 @@ final class StartupViewModel {
             selection: Set(findings.map(\.id))
         )
 
+        await environment.history.record(OperationHistoryEntry(
+            kind: .startupDisable,
+            succeededCount: outcome.removed.count,
+            skippedCount: outcome.skipped.count,
+            bytes: outcome.quarantinedBytes,
+            items: outcome.removed.map {
+                OperationHistoryItem(displayName: $0.displayName, redactedPath: $0.originalPath, outcome: "已停用")
+            } + outcome.skipped.map {
+                OperationHistoryItem(displayName: $0.item.displayName, redactedPath: $0.item.path, outcome: "跳过", detail: $0.reason)
+            }
+        ))
         await environment.refreshQuarantine()
 
         var lines = ["已停用 \(outcome.removed.count) 项，配置已移入隔离区，可随时还原。"]

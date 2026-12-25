@@ -282,7 +282,7 @@ final class UninstallViewModel {
         }
 
         let rules = environment.rules
-        let quarantineRoot = environment.quarantineRoot
+        let selfProtectedPrefixes = environment.selfProtectedPrefixes
         let installedApps = self.installedApps
 
         // Keyed by path, not by `id`. `ScanItem.id` is a fresh `UUID()` on every
@@ -308,7 +308,7 @@ final class UninstallViewModel {
             let engine = RuleEngine(
                 rules: rules,
                 processIndex: RunningProcessIndex.snapshot(),
-                selfProtectedPrefixes: [quarantineRoot]
+                selfProtectedPrefixes: selfProtectedPrefixes
             )
             return candidates.map { Row(candidate: $0, decision: engine.evaluate($0.item)) }
         }.value
@@ -400,6 +400,17 @@ final class UninstallViewModel {
             selection: selection
         )
 
+        await environment.history.record(OperationHistoryEntry(
+            kind: .uninstall,
+            succeededCount: outcome.removed.count,
+            skippedCount: outcome.skipped.count,
+            bytes: outcome.quarantinedBytes,
+            items: outcome.removed.map {
+                OperationHistoryItem(displayName: $0.displayName, redactedPath: $0.originalPath, outcome: "已隔离")
+            } + outcome.skipped.map {
+                OperationHistoryItem(displayName: $0.item.displayName, redactedPath: $0.item.path, outcome: "跳过", detail: $0.reason)
+            }
+        ))
         await environment.refreshQuarantine()
         environment.refreshDiskSpace()
 

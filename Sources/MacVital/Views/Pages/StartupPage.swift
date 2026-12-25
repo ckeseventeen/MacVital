@@ -81,7 +81,7 @@ struct StartupPage: View {
         if model.isLoading { return "正在读取…" }
         var parts = ["\(model.rows.count) 项"]
         if model.orphanCount > 0 { parts.append("\(model.orphanCount) 项已失效") }
-        parts.append("已排除 Apple 系统服务")
+        parts.append("仅扫描 plist 启动项 · 已排除 Apple 系统服务")
         return parts.joined(separator: " · ")
     }
 
@@ -94,6 +94,12 @@ struct StartupPage: View {
                 Label("只看失效的", systemImage: "exclamationmark.triangle")
             }
             .help("只显示指向的程序已不存在的启动项")
+            Button {
+                environment.helper.openApprovalSettings()
+            } label: {
+                Label("系统登录项…", systemImage: "gearshape")
+            }
+            .help("打开「系统设置 → 通用 → 登录项与扩展」，管理现代登录项和后台项目")
         }
     }
 
@@ -106,10 +112,14 @@ struct StartupPage: View {
                 .controlSize(.small)
         } else if model.visibleRows.isEmpty {
             ContentUnavailableView {
-                Label(model.showOnlyOrphaned ? "没有失效的启动项" : "没有第三方启动项",
+                Label(model.showOnlyOrphaned ? "没有失效的启动项" : "没有第三方 plist 启动项",
                       systemImage: "power")
             } description: {
-                Text("这台机器上没有需要处理的开机启动配置。")
+                Text("此页面仅扫描 LaunchAgents / LaunchDaemons plist 配置；通过 SMAppService 注册的现代登录项请前往系统设置管理。")
+            } actions: {
+                Button("打开系统登录项设置") {
+                    environment.helper.openApprovalSettings()
+                }
             }
         } else if displayedRows.isEmpty {
             ContentUnavailableView.search(text: searchText)

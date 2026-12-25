@@ -34,7 +34,19 @@ public struct LocalModelAdvisor: AIAdvisor {
     private let configuration: Configuration
     private let session: URLSession
 
-    public init(configuration: Configuration = .default, session: URLSession = .shared) {
+    public static let loopbackSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
+        return URLSession(
+            configuration: config,
+            delegate: LoopbackRedirectBlocker.shared,
+            delegateQueue: nil
+        )
+    }()
+
+    public init(configuration: Configuration = .default, session: URLSession = LocalModelAdvisor.loopbackSession) {
         self.configuration = configuration
         self.session = session
     }
@@ -68,8 +80,10 @@ public struct LocalModelAdvisor: AIAdvisor {
         guard let url = components?.url else { return false }
         var request = URLRequest(url: url)
         request.timeoutInterval = 3
-        guard let (_, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse
+        guard let (_, response) = try? await session.data(for: request, delegate: LoopbackRedirectBlocker.shared),
+              let http = response as? HTTPURLResponse,
+              let responseURL = http.url,
+              Self.isNumericLoopback(responseURL)
         else { return false }
         return http.statusCode == 200
     }
@@ -100,13 +114,18 @@ public struct LocalModelAdvisor: AIAdvisor {
 
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: LoopbackRedirectBlocker.shared)
         } catch {
             throw AdvisorError.transport(error.localizedDescription)
         }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw AdvisorError.transport("HTTP \(code)")
+        guard let http = response as? HTTPURLResponse else {
+            throw AdvisorError.transport("无响应")
+        }
+        guard let responseURL = http.url, Self.isNumericLoopback(responseURL) else {
+            throw AdvisorError.notConfigured("本地模型响应地址离开本机回环，已拒绝")
+        }
+        guard http.statusCode == 200 else {
+            throw AdvisorError.transport("HTTP \(http.statusCode)")
         }
 
         // Ollama wraps the model's reply: { message: { content: "<json>" } }
@@ -145,5 +164,19 @@ extension Array {
         return stride(from: 0, to: count, by: size).map {
             Array(self[$0..<Swift.min($0 + size, count)])
         }
+    }
+}
+
+private final class LoopbackRedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static let shared = LoopbackRedirectBlocker()
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }
