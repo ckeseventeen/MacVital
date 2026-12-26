@@ -162,6 +162,21 @@ final class RuleEngineTests: XCTestCase {
         XCTAssertEqual(decision.denyReason, .protectedUserData)
     }
 
+    func testProtectedPathsNormalizesHomeFirmlink() {
+        let protectedPaths = ProtectedPaths(home: "/var/folders/test/Home/")
+        XCTAssertEqual(
+            protectedPaths.isHardDenied("/private/var/folders/test/Home/.ssh/id_rsa"),
+            .criticalPath
+        )
+        XCTAssertEqual(
+            protectedPaths.isHardDenied("/private/var/folders/test/Home/Documents"),
+            .criticalPath
+        )
+        XCTAssertTrue(
+            protectedPaths.isInSensitiveUserData("/private/var/folders/test/Home/Documents/a.txt")
+        )
+    }
+
     // MARK: - Symlinks
 
     func testSymlinkIsRefusedRatherThanFollowed() throws {
