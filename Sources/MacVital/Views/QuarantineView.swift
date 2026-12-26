@@ -6,7 +6,7 @@ import MacVitalKit
 /// each removal still attached — so "why is this gone?" is answerable a week
 /// later, which is when the question actually gets asked.
 struct QuarantineView: View {
-    private enum Tab: String, CaseIterable, Identifiable {
+    enum Tab: String, CaseIterable, Identifiable, Sendable {
         case items
         case history
 
@@ -16,7 +16,7 @@ struct QuarantineView: View {
 
     @Binding var isPresented: Bool
     @State private var model: QuarantineViewModel
-    @State private var tab: Tab = .items
+    @State private var tab: Tab
     @State private var confirmPurgeAll = false
     /// The record a single "delete now" is waiting on. Permanent deletion is
     /// the one thing this sheet does that cannot be undone, and the row
@@ -28,9 +28,10 @@ struct QuarantineView: View {
     /// The environment is passed explicitly rather than read from
     /// `@EnvironmentObject`, because the view model has to be constructed with
     /// it at `init` time and environment objects are not available that early.
-    init(isPresented: Binding<Bool>, environment: AppEnvironment) {
+    init(isPresented: Binding<Bool>, environment: AppEnvironment, initialTab: Tab = .items) {
         _isPresented = isPresented
         _model = State(initialValue: QuarantineViewModel(environment: environment))
+        _tab = State(initialValue: initialTab)
     }
 
     var body: some View {

@@ -105,8 +105,26 @@ struct JunkCleanerPage: View {
                     warnings
                     Divider()
                 }
+                categoryFilterStrip
+                Divider()
                 if displayedFindings.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
+                    if let activeFilter = model.categoryFilter,
+                       searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        ContentUnavailableView {
+                            Label("「\(activeFilter.title)」下暂无项目", systemImage: activeFilter.symbolName)
+                        } description: {
+                            Text("该类别下的项目可能已移入隔离区，或未在本次扫描中命中。")
+                        } actions: {
+                            Button("显示全部类别") {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    model.categoryFilter = nil
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    } else {
+                        ContentUnavailableView.search(text: searchText)
+                    }
                 } else {
                     FindingsTable(
                         findings: displayedFindings,
@@ -117,6 +135,96 @@ struct JunkCleanerPage: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { actionBar }
         }
+    }
+
+    private var categoryFilterStrip: some View {
+        let barSegments = model.categorySegments.map { (category: $0.category, bytes: $0.bytes) }
+        let presentCategories = ScanCategory.sweepCategories.compactMap { category -> (category: ScanCategory, bytes: Int64, count: Int)? in
+            let matches = model.findings.filter { $0.item.category == category }
+            guard !matches.isEmpty else { return nil }
+            let selectableBytes = matches.filter(\.isSelectable).reduce(Int64(0)) { $0 + $1.item.sizeBytes }
+            return (category: category, bytes: selectableBytes, count: matches.count)
+        }
+        .sorted {
+            if $0.bytes != $1.bytes { return $0.bytes > $1.bytes }
+            return $0.category.title < $1.category.title
+        }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            if !barSegments.isEmpty {
+                CategoryProportionBar(
+                    segments: barSegments,
+                    height: 6,
+                    highlightedCategory: model.categoryFilter
+                )
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    categoryFilterChip(
+                        title: "全部",
+                        detail: "\(model.findings.count)",
+                        tint: Theme.accent,
+                        isActive: model.categoryFilter == nil
+                    ) {
+                        model.categoryFilter = nil
+                    }
+                    ForEach(presentCategories, id: \.category) { entry in
+                        let detail = entry.bytes > 0 ? ByteFormat.compact(entry.bytes) : "\(entry.count)"
+                        categoryFilterChip(
+                            title: entry.category.title,
+                            detail: detail,
+                            tint: entry.category.tint,
+                            isActive: model.categoryFilter == entry.category
+                        ) {
+                            model.categoryFilter = model.categoryFilter == entry.category ? nil : entry.category
+                        }
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    private func categoryFilterChip(
+        title: String,
+        detail: String,
+        tint: Color,
+        isActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                action()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(isActive ? Color.white.opacity(0.92) : tint)
+                    .frame(width: 6, height: 6)
+                Text(title)
+                    .font(.caption.weight(isActive ? .semibold : .medium))
+                Text(detail)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(isActive ? Color.white.opacity(0.86) : Color.secondary)
+            }
+            .foregroundStyle(isActive ? Color.white : Theme.label)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background {
+                if isActive {
+                    Capsule().fill(tint)
+                } else {
+                    Capsule().fill(Theme.well)
+                }
+            }
+            .overlay(
+                Capsule().strokeBorder(isActive ? Color.white.opacity(0.18) : Theme.separator.opacity(0.6), lineWidth: 0.6)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private var scanningState: some View {
@@ -153,13 +261,14 @@ struct JunkCleanerPage: View {
 
     // MARK: - Filtering
 
-    /// Search, then the table's sort order — so sorting never has to look at
-    /// rows that will not be shown. The category name is searchable, which
-    /// is what the row of category chips above the table used to be for; the
-    /// 类别 column sorts by it as well.
+    /// Category filter, then search, then the table's sort order — so sorting
+    /// never has to look at rows that will not be shown.
     private var displayedFindings: [Finding] {
         let query = searchText.trimmingCharacters(in: .whitespaces)
-        let visible = query.isEmpty ? model.findings : model.findings.filter { finding in
+        let byCategory = model.categoryFilter.map { category in
+            model.findings.filter { $0.item.category == category }
+        } ?? model.findings
+        let visible = query.isEmpty ? byCategory : byCategory.filter { finding in
             finding.item.displayName.localizedStandardContains(query)
                 || finding.item.path.localizedStandardContains(query)
                 || finding.item.category.title.localizedStandardContains(query)

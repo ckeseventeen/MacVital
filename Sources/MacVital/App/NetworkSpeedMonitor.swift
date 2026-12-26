@@ -16,6 +16,11 @@ final class NetworkSpeedMonitor {
     /// Bytes per second, smoothed.
     private(set) var downloadRate: Double = 0
     private(set) var uploadRate: Double = 0
+    private(set) var downloadHistory: [Double] = []
+    private(set) var uploadHistory: [Double] = []
+
+    var peakDownloadRate: Double { max(downloadHistory.max() ?? 0, downloadRate) }
+    var peakUploadRate: Double { max(uploadHistory.max() ?? 0, uploadRate) }
 
     /// Called after every sample with the new rates.
     ///
@@ -26,6 +31,8 @@ final class NetworkSpeedMonitor {
     /// — the same push, minus a framework.
     @ObservationIgnored var onSample: ((_ download: Double, _ upload: Double) -> Void)?
 
+    private var activeConsumers: Set<String> = []
+    private let historyLimit = 30
     private var previous: Sample?
     private var previousTime: CFAbsoluteTime?
     private var timer: Timer?
@@ -36,7 +43,8 @@ final class NetworkSpeedMonitor {
 
     var isRunning: Bool { timer != nil }
 
-    func start() {
+    func acquire(consumer: String) {
+        activeConsumers.insert(consumer)
         guard timer == nil else { return }
         previous = Self.read()
         previousTime = CFAbsoluteTimeGetCurrent()
@@ -49,13 +57,25 @@ final class NetworkSpeedMonitor {
         self.timer = timer
     }
 
-    func stop() {
+    func release(consumer: String) {
+        activeConsumers.remove(consumer)
+        guard activeConsumers.isEmpty else { return }
         timer?.invalidate()
         timer = nil
         previous = nil
         previousTime = nil
         downloadRate = 0
         uploadRate = 0
+        downloadHistory = []
+        uploadHistory = []
+    }
+
+    func start() {
+        acquire(consumer: "default")
+    }
+
+    func stop() {
+        release(consumer: "default")
     }
 
     private func tick() {
@@ -80,6 +100,16 @@ final class NetworkSpeedMonitor {
         let rawUp = Double(deltaOut) / elapsed
         downloadRate += (rawDown - downloadRate) * smoothing
         uploadRate += (rawUp - uploadRate) * smoothing
+
+        downloadHistory.append(downloadRate)
+        if downloadHistory.count > historyLimit {
+            downloadHistory.removeFirst(downloadHistory.count - historyLimit)
+        }
+        uploadHistory.append(uploadRate)
+        if uploadHistory.count > historyLimit {
+            uploadHistory.removeFirst(uploadHistory.count - historyLimit)
+        }
+
         onSample?(downloadRate, uploadRate)
     }
 

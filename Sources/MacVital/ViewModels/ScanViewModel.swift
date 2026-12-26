@@ -23,6 +23,7 @@ final class ScanViewModel {
     private(set) var findings: [Finding] = []
     var selection: Set<UUID> = []
     var enabledCategories: Set<ScanCategory> = Set(ScanCategory.sweepCategories)
+    var categoryFilter: ScanCategory? = nil
     var selectedFindingID: UUID?
     private(set) var progressText: String = ""
     private(set) var progressFraction: Double = 0
@@ -79,6 +80,22 @@ final class ScanViewModel {
             .reduce(0) { $0 + $1.item.sizeBytes }
     }
 
+    func count(in category: ScanCategory) -> Int {
+        findings.filter { $0.item.category == category && $0.isSelectable }.count
+    }
+
+    var categorySegments: [(category: ScanCategory, bytes: Int64, count: Int)] {
+        ScanCategory.sweepCategories.compactMap { category in
+            let total = bytes(in: category)
+            guard total > 0 else { return nil }
+            return (category: category, bytes: total, count: count(in: category))
+        }
+        .sorted {
+            if $0.bytes != $1.bytes { return $0.bytes > $1.bytes }
+            return $0.category.title < $1.category.title
+        }
+    }
+
     // MARK: - Scan
 
     func startScan() async {
@@ -92,6 +109,7 @@ final class ScanViewModel {
         phase = .scanning
         findings = []
         selection = []
+        categoryFilter = nil
         lastSummary = nil
         errorMessage = nil
         scanWarnings = []

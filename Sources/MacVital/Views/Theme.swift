@@ -23,10 +23,37 @@ enum Theme {
     /// see the brand, users who chose an accent in System Settings see theirs.
     /// A hardcoded hex ignored that choice in this app alone.
     static let accent = Color.accentColor
+    /// Brand blue gradient echoing Tools/MakeAppIcon.swift.
+    static let brandStart = Color(hex: 0x61A8FC)
+    static let brandEnd = Color(hex: 0x2166D9)
+    static let brandGradient = LinearGradient(
+        colors: [brandStart, brandEnd],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
     /// Reclaimable space — the number the user is here to reduce.
     static let junk = Color.orange
+    static let warningGradient = LinearGradient(
+        colors: [Color(hex: 0xFFB340), Color(hex: 0xF57C00)],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
     /// Free space, success.
     static let success = Color.green
+    static let successGradient = LinearGradient(
+        colors: [Color(hex: 0x34D399), Color(hex: 0x16A34A)],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+    static let indigoGradient = LinearGradient(
+        colors: [Color(hex: 0x7C74F9), Color(hex: 0x4F46E5)],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+    /// Live recording indicator red.
+    static let liveRed = Color(hex: 0xFF3B30)
+    /// Download telemetry cyan-blue.
+    static let cyanTint = Color(hex: 0x0EA5E9)
 
     // MARK: - Surfaces
 
@@ -34,6 +61,33 @@ enum Theme {
     static let canvas = Color(nsColor: .windowBackgroundColor)
     /// Content surfaces.
     static let surface = Color(nsColor: .controlBackgroundColor)
+    /// Layered card fill: crisp white lift in Light Mode, cool charcoal float in Dark Mode.
+    static let cardFill = Color.adaptive(
+        light: Color.white.opacity(0.84),
+        dark: Color(hex: 0x1F2229).opacity(0.76)
+    )
+    /// Specular rim along card borders.
+    static let cardRimTop = Color.adaptive(
+        light: Color.white.opacity(0.95),
+        dark: Color.white.opacity(0.14)
+    )
+    static let cardRimBottom = Color.adaptive(
+        light: Color.black.opacity(0.08),
+        dark: Color.white.opacity(0.05)
+    )
+    static let cardRimGradient = LinearGradient(
+        colors: [cardRimTop, cardRimBottom],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+    static let cardShadow = Color.adaptive(
+        light: Color.black.opacity(0.055),
+        dark: Color.black.opacity(0.32)
+    )
+    static let elevatedShadow = Color.adaptive(
+        light: Color.black.opacity(0.09),
+        dark: Color.black.opacity(0.45)
+    )
     /// A recessed fill inside a surface — stat tiles, chips, icon tiles.
     ///
     /// A system fill rather than a flat colour: it is translucent, so it reads
@@ -112,17 +166,41 @@ struct ProgressRing<Center: View>: View {
     let value: Double
     var lineWidth: CGFloat = 9
     var tint: Color = Theme.accent
+    var gradient: LinearGradient? = nil
+    var showsGlow: Bool = true
     @ViewBuilder var center: Center
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var clamped: Double { min(max(value, 0), 1) }
+
+    private var activeStyle: AnyShapeStyle {
+        if let gradient {
+            return AnyShapeStyle(gradient)
+        }
+        return AnyShapeStyle(tint)
+    }
+
     var body: some View {
+        let strokeStyle = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
         ZStack {
             Circle()
-                .stroke(Theme.separator, lineWidth: lineWidth)
+                .stroke(Color.primary.opacity(0.08), lineWidth: lineWidth)
+            if showsGlow, clamped > 0.01 {
+                Circle()
+                    .trim(from: 0, to: clamped)
+                    .stroke(tint.opacity(0.32), style: strokeStyle)
+                    .rotationEffect(.degrees(-90))
+                    .blur(radius: 6)
+            }
             Circle()
-                .trim(from: 0, to: max(min(value, 1), 0.004))
-                .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .trim(from: 0, to: max(clamped, 0.004))
+                .stroke(activeStyle, style: strokeStyle)
                 .rotationEffect(.degrees(-90))
-                .animation(.easeOut(duration: 0.45), value: value)
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.85),
+                    value: clamped
+                )
             center
         }
     }
@@ -134,13 +212,40 @@ struct GlyphTile: View {
     let systemImage: String
     let tint: Color
     var size: CGFloat = 32
+    var prominent: Bool = false
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
         Image(systemName: systemImage)
-            .font(.system(size: size * 0.46, weight: .medium))
-            .foregroundStyle(tint)
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(prominent ? Color.white : tint)
             .frame(width: size, height: size)
-            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: size * 0.25, style: .continuous))
+            .background {
+                if prominent {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [tint.opacity(0.86), tint],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                } else {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [tint.opacity(0.20), tint.opacity(0.09)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    prominent ? Color.white.opacity(0.28) : tint.opacity(0.22),
+                    lineWidth: 0.75
+                )
+            )
+            .shadow(color: prominent ? tint.opacity(0.28) : Color.clear, radius: 5, x: 0, y: 2)
     }
 }
 
@@ -153,14 +258,11 @@ struct SectionTitle: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: systemImage)
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(tint)
-                .frame(width: 22, height: 22)
-                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            GlyphTile(systemImage: systemImage, tint: tint, size: 22)
                 .accessibilityHidden(true)
             Text(title)
-                .font(.headline)
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(Theme.label)
         }
     }
 }

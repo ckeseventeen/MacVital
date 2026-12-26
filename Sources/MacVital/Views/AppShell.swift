@@ -49,6 +49,32 @@ enum AppPage: String, CaseIterable, Identifiable {
         case .whiteboard: return "rectangle.on.rectangle"
         }
     }
+
+    var accentColor: Color {
+        switch self {
+        case .dashboard: return Theme.brandEnd
+        case .junk: return .orange
+        case .uninstall: return .red
+        case .startup: return .indigo
+        case .screenshot: return .cyan
+        case .record: return Theme.liveRed
+        case .annotate: return .orange
+        case .whiteboard: return .teal
+        }
+    }
+
+    var tagline: String {
+        switch self {
+        case .dashboard: return "空间健康与快捷工作台"
+        case .junk: return "按规则安全回收可重建文件"
+        case .uninstall: return "连同散落残留一并清理"
+        case .startup: return "管理 plist 启动项与失效项"
+        case .screenshot: return "选区、全屏、窗口截图与标注"
+        case .record: return "H.264 录屏与局域网直播"
+        case .annotate: return "在任意窗口上方直接绘制"
+        case .whiteboard: return "多块画板演示与导出"
+        }
+    }
 }
 
 /// The window: a native sidebar and a detail column.
@@ -68,6 +94,9 @@ enum AppPage: String, CaseIterable, Identifiable {
 struct AppShell: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(ScanViewModel.self) private var model
+    @Environment(ScreenRecorder.self) private var recorder
+    @Environment(LiveBroadcaster.self) private var live
+    @Environment(ScreenPenController.self) private var pen
 
     /// The page this window was last showing, restored at launch the way
     /// Finder and System Settings come back to where you left them.
@@ -76,7 +105,7 @@ struct AppShell: View {
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
+                .navigationSplitViewColumnWidth(min: 212, ideal: 234, max: 290)
         } detail: {
             detail
         }
@@ -104,9 +133,36 @@ struct AppShell: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            StorageFooter()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SidebarBrandHeader(statusBadge: headerStatusBadge)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 8) {
+                Divider()
+                    .opacity(0.55)
+                    .padding(.horizontal, 12)
+                SidebarQuarantineButton()
+                StorageFooter()
+            }
+            .padding(.top, 2)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private var headerStatusBadge: (title: String, color: Color)? {
+        if recorder.state.isRecording {
+            return ("录制中", Theme.liveRed)
+        }
+        if live.isBroadcasting {
+            return ("直播中", .indigo)
+        }
+        if pen.isActive {
+            return ("画笔", .orange)
+        }
+        if model.isScanning {
+            return ("扫描中", Theme.brandEnd)
+        }
+        return nil
     }
 
     /// `List` selection is optional; the app always has a page. Clicking empty
@@ -119,20 +175,62 @@ struct AppShell: View {
     }
 
     private func row(_ page: AppPage) -> some View {
-        Label(page.title, systemImage: page.symbolName)
-            .badge(badge(for: page).map { Text($0) })
-            .tag(page)
+        let isSelected = environment.page == page
+        return HStack(spacing: 9) {
+            SidebarIcon(
+                systemImage: page.symbolName,
+                tint: page.accentColor,
+                isSelected: isSelected
+            )
+            Text(page.title)
+                .font(.body.weight(isSelected ? .semibold : .regular))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            trailingBadge(for: page)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .tag(page)
     }
 
-    private func badge(for page: AppPage) -> String? {
+    @ViewBuilder
+    private func trailingBadge(for page: AppPage) -> some View {
         switch page {
         case .junk:
-            let bytes = model.totalFoundBytes
-            return bytes > 0 ? ByteFormat.compact(bytes) : nil
+            if model.isScanning {
+                SidebarLivePill(text: "扫描中", color: Theme.brandEnd)
+            } else if model.totalFoundBytes > 0 {
+                Text(ByteFormat.compact(model.totalFoundBytes))
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.junk)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Theme.junk.opacity(0.14), in: Capsule())
+            }
+        case .record:
+            if recorder.state.isRecording {
+                SidebarLivePill(text: "REC", color: Theme.liveRed)
+            } else if live.isBroadcasting {
+                SidebarLivePill(text: "LIVE", color: .indigo)
+            }
         case .annotate:
-            return environment.screenPen.isActive ? "使用中" : nil
+            if pen.isActive {
+                SidebarLivePill(text: "绘制中", color: .orange)
+            }
+        case .whiteboard:
+            let count = environment.whiteboard.boards.count
+            if count > 1 {
+                Text("\(count)")
+                    .font(.caption2.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.secondary.opacity(0.14), in: Capsule())
+            }
         default:
-            return nil
+            EmptyView()
         }
     }
 
@@ -173,30 +271,242 @@ struct AppShell: View {
     }
 }
 
+// MARK: - Sidebar pieces
+
+private struct SidebarBrandHeader: View {
+    let statusBadge: (title: String, color: Color)?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                BrandMarkView(size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("PureMark")
+                        .font(.system(.headline, design: .rounded).weight(.semibold))
+                        .foregroundStyle(Theme.label)
+                        .lineLimit(1)
+                    Text("净迹")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if let badge = statusBadge {
+                    SidebarLivePill(text: badge.title, color: badge.color)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
+
+            Divider()
+                .opacity(0.55)
+                .padding(.horizontal, 12)
+        }
+    }
+}
+
+private struct SidebarIcon: View {
+    let systemImage: String
+    let tint: Color
+    let isSelected: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Image(systemName: systemImage)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(isSelected ? Color.white : tint)
+            .frame(width: 22, height: 22)
+            .background {
+                if isSelected {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [tint.opacity(0.85), tint],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                } else {
+                    shape.fill(tint.opacity(0.14))
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    isSelected ? Color.white.opacity(0.25) : tint.opacity(0.18),
+                    lineWidth: 0.6
+                )
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+private struct SidebarLivePill: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 3) {
+            PulsingStatusDot(color: color, size: 5)
+            Text(text)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(color)
+                .lineLimit(1)
+        }
+        .padding(.leading, 3)
+        .padding(.trailing, 6)
+        .padding(.vertical, 2)
+        .background(color.opacity(0.14), in: Capsule())
+    }
+}
+
+private struct SidebarQuarantineButton: View {
+    @Environment(AppEnvironment.self) private var environment
+    @State private var isHovering = false
+
+    private var isCorrupted: Bool {
+        if case .manifestCorrupted = environment.quarantineHealth { return true }
+        return false
+    }
+
+    private var count: Int { environment.quarantineRecords.count }
+    private var bytes: Int64 { environment.quarantineBytes }
+
+    private var iconTint: Color {
+        if isCorrupted { return Theme.junk }
+        return bytes > 0 ? Theme.brandEnd : .secondary
+    }
+
+    private var statusText: String {
+        if isCorrupted { return "清单异常" }
+        if bytes > 0 { return "\(count) 项 · \(ByteFormat.compact(bytes))" }
+        return "空"
+    }
+
+    var body: some View {
+        Button {
+            environment.openQuarantine(tab: .items)
+        } label: {
+            HStack(spacing: 9) {
+                GlyphTile(
+                    systemImage: isCorrupted ? "exclamationmark.triangle.fill" : "archivebox.fill",
+                    tint: iconTint,
+                    size: 24
+                )
+                Text("隔离区")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(Theme.label)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(statusText)
+                    .font(.caption2.weight(isCorrupted || bytes > 0 ? .semibold : .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(isCorrupted ? Theme.junk : (bytes > 0 ? Theme.secondaryLabel : Theme.tertiaryLabel))
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                isHovering ? Color.primary.opacity(0.06) : Theme.well.opacity(0.65),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        isCorrupted ? Theme.junk.opacity(0.35) : Theme.separator.opacity(0.35),
+                        lineWidth: 0.6
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .onHover { isHovering = $0 }
+        .padding(.horizontal, 12)
+        .help("打开隔离区（⇧⌘K）")
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Free space, pinned under the sidebar list.
 private struct StorageFooter: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(ScanViewModel.self) private var model
+    @State private var isHovering = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let disk = environment.diskSpace {
-                ProgressView(value: disk.usedFraction)
-                    .progressViewStyle(.linear)
-                    .tint(disk.usedFraction > 0.9 ? Theme.junk : Theme.accent)
+        Button {
+            environment.page = .dashboard
+            environment.refreshDiskSpace()
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                if let disk = environment.diskSpace {
+                    let reclaimable = min(max(model.totalFoundBytes, 0), disk.used)
+                    let quarantined = min(max(environment.quarantineBytes, 0), max(disk.used - reclaimable, 0))
+                    let systemUsed = max(disk.used - reclaimable - quarantined, 0)
+                    let almostFull = disk.usedFraction > 0.9
+
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: "internaldrive")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(almostFull ? Theme.junk : .secondary)
+                            .accessibilityHidden(true)
+                        Text(disk.volumeName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.label)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Text("\(ByteFormat.compact(disk.free)) 可用")
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(almostFull ? Theme.junk : Theme.success)
+                    }
+
+                    SegmentedStorageBar(
+                        segments: [
+                            .init(id: "other", label: "系统与应用", bytes: systemUsed, color: almostFull ? Theme.junk : Theme.brandEnd),
+                            .init(id: "reclaimable", label: "可回收", bytes: reclaimable, color: .orange),
+                            .init(id: "quarantine", label: "隔离区", bytes: quarantined, color: .indigo),
+                        ],
+                        height: 6,
+                        totalOverride: disk.total
+                    )
                     .accessibilityLabel("存储空间")
                     .accessibilityValue("已用 \(Int(disk.usedFraction * 100))%")
-                Text("已用 \(ByteFormat.string(disk.used)) / \(ByteFormat.string(disk.total))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            } else {
-                Text("正在读取磁盘…")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+
+                    Text("已用 \(Int((disk.usedFraction * 100).rounded()))% · \(ByteFormat.compact(disk.used)) / \(ByteFormat.compact(disk.total))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.mini)
+                        Text("正在读取磁盘…")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isHovering ? Color.primary.opacity(0.06) : Theme.well.opacity(0.65),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Theme.separator.opacity(0.35), lineWidth: 0.6)
+            )
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .padding(.horizontal, 12)
+        .help("查看总览与空间分布")
     }
 }

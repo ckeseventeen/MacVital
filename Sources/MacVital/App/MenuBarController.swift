@@ -9,6 +9,7 @@ import MacVitalKit
 /// back to the window, nothing that removes files.
 @MainActor
 final class MenuBarController: NSObject, NSMenuDelegate {
+    private static let speedConsumerID = "menuBar"
     private var statusItem: NSStatusItem?
     /// Screen tools get their own item rather than rows in the speed menu:
     /// both the pen and screenshots are used while another app is in front.
@@ -34,7 +35,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if statusItem != nil {
             // Re-applying settings should also heal a monitor whose timer was
             // stopped while its status item survived.
-            speeds.start()
+            speeds.acquire(consumer: Self.speedConsumerID)
             render()
             return
         }
@@ -42,7 +43,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         item.button?.imagePosition = .noImage
         item.menu = makeMenu()
         statusItem = item
-        speeds.start()
+        speeds.acquire(consumer: Self.speedConsumerID)
         render()
     }
 
@@ -50,7 +51,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         guard let statusItem else { return }
         NSStatusBar.system.removeStatusItem(statusItem)
         self.statusItem = nil
-        speeds.stop()
+        speeds.release(consumer: Self.speedConsumerID)
     }
 
     // MARK: - Screen pen
