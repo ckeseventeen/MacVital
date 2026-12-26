@@ -25,6 +25,7 @@ struct AdmissionBadge: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(tint.opacity(0.14), in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.24), lineWidth: 0.6))
             .foregroundStyle(tint)
     }
 
@@ -105,8 +106,11 @@ struct RebuildableBadge: View {
     var body: some View {
         if rebuildable {
             Label("可重建", systemImage: "arrow.triangle.2.circlepath")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.secondary.opacity(0.10), in: Capsule())
                 .labelStyle(.titleAndIcon)
         }
     }

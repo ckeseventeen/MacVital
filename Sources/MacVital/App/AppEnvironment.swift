@@ -36,6 +36,19 @@ final class AppEnvironment {
     let live = LiveBroadcaster()
     @ObservationIgnored private lazy var menuBar = MenuBarController(speeds: networkSpeeds, environment: self)
 
+    struct ToastMessage: Identifiable, Equatable, Sendable {
+        enum ToastTint: Equatable, Sendable {
+            case accent
+            case success
+            case warning
+        }
+
+        let id = UUID()
+        let text: String
+        let systemImage: String
+        let tint: ToastTint
+    }
+
     /// Which page the shell is showing.
     var page: AppPage = .dashboard
     var diskSpace: DiskSpace.Snapshot?
@@ -43,6 +56,10 @@ final class AppEnvironment {
     /// actions and the junk page's footer both raise them from different
     /// branches of the tree.
     var showQuarantine = false
+    var quarantineInitialTab: QuarantineView.Tab = .items
+    private(set) var recentHistory: [OperationHistoryEntry] = []
+    private(set) var toast: ToastMessage?
+    @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
 
     init() {
         // The retention window is a user setting, and the confirm sheet quotes
@@ -203,6 +220,37 @@ final class AppEnvironment {
         quarantineHealth = await quarantine.health()
         quarantineRecords = await quarantine.allRecords()
         quarantineBytes = await quarantine.totalBytes()
+        await refreshRecentHistory()
+    }
+
+    func openQuarantine(tab: QuarantineView.Tab = .items) {
+        quarantineInitialTab = tab
+        showQuarantine = true
+    }
+
+    func refreshRecentHistory(limit: Int = 4) async {
+        let entries = await history.allEntries()
+        recentHistory = Array(entries.prefix(max(0, limit)))
+    }
+
+    func showToast(
+        _ text: String,
+        systemImage: String = "checkmark.circle.fill",
+        tint: ToastMessage.ToastTint = .success
+    ) {
+        toastDismissTask?.cancel()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            toast = ToastMessage(text: text, systemImage: systemImage, tint: tint)
+        }
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2400))
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                withAnimation(.easeOut(duration: 0.25)) {
+                    self?.toast = nil
+                }
+            }
+        }
     }
 
     // MARK: - Privileged helper
