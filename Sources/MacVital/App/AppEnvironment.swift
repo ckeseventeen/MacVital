@@ -239,16 +239,15 @@ final class AppEnvironment {
         tint: ToastMessage.ToastTint = .success
     ) {
         toastDismissTask?.cancel()
+        let message = ToastMessage(text: text, systemImage: systemImage, tint: tint)
         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-            toast = ToastMessage(text: text, systemImage: systemImage, tint: tint)
+            toast = message
         }
         toastDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(2400))
-            guard !Task.isCancelled else { return }
-            await MainActor.run { [weak self] in
-                withAnimation(.easeOut(duration: 0.25)) {
-                    self?.toast = nil
-                }
+            guard !Task.isCancelled, let self, self.toast?.id == message.id else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                self.toast = nil
             }
         }
     }

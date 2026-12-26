@@ -116,6 +116,7 @@ struct DashboardPage: View {
         )
     }
 
+    @MainActor
     private func startQuickRegionCapture() {
         let previousCapture = shots.latest?.url
         let mainWindow = NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
@@ -698,7 +699,7 @@ private struct DashboardSafetyCard: View {
                         readinessChip(
                             title: "屏幕录制",
                             status: permissionLabel(environment.permissions.screenRecording, unknown: "待检测"),
-                            symbol: "rectangle.inset.filled.badge.record",
+                            symbol: "record.circle",
                             tint: permissionTint(environment.permissions.screenRecording)
                         )
                     }

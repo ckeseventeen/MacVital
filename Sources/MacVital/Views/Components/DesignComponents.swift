@@ -146,7 +146,7 @@ struct SegmentedStorageBar: View {
         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: visibleSegments)
     }
 
-    static func widths(
+    nonisolated static func widths(
         values: [Int64],
         denominator: Int64,
         totalWidth: CGFloat,
@@ -184,7 +184,7 @@ struct SegmentedStorageBar: View {
 }
 
 /// Lightweight real-time sparkline built with SwiftUI Canvas.
-struct SparklineSeries {
+struct SparklineSeries: Sendable {
     let values: [Double]
     let color: Color
     var fillOpacity: Double = 0.22
@@ -196,6 +196,9 @@ struct SparklineView: View {
     var gridLines: Int = 2
 
     var body: some View {
+        let series = self.series
+        let minimumScale = self.minimumScale
+        let gridLines = self.gridLines
         Canvas { context, size in
             guard size.width > 4, size.height > 4 else { return }
 
@@ -243,7 +246,7 @@ struct SparklineView: View {
                     }
                 }()
 
-                let linePath = smoothPath(through: points)
+                let linePath = Self.smoothPath(through: points)
 
                 var fillPath = linePath
                 fillPath.addLine(to: CGPoint(x: points.last?.x ?? size.width, y: size.height - insetBottom))
@@ -280,7 +283,7 @@ struct SparklineView: View {
         .accessibilityHidden(true)
     }
 
-    private func smoothPath(through points: [CGPoint]) -> Path {
+    private nonisolated static func smoothPath(through points: [CGPoint]) -> Path {
         var path = Path()
         guard let first = points.first else { return path }
         path.move(to: first)
