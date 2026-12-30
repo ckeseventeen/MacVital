@@ -59,11 +59,11 @@ struct GeneralSettings: View {
             Section {
                 Toggle("在菜单栏显示网速", isOn: Bindable(settings).showMenuBarSpeed)
                     .onChange(of: settings.showMenuBarSpeed) { _, _ in
-                        environment.applyMenuBarSetting()
+                        environment.applyMenuBarSpeedSetting()
                     }
                 Toggle("在菜单栏显示快捷工具", isOn: Bindable(settings).showMenuBarPen)
                     .onChange(of: settings.showMenuBarPen) { _, _ in
-                        environment.applyMenuBarSetting()
+                        environment.applyMenuBarPenSetting()
                     }
             } header: {
                 Text("菜单栏")

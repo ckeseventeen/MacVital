@@ -17,6 +17,7 @@ struct JunkCleanerPage: View {
     @State private var sortOrder = [KeyPathComparator(\Finding.item.sizeBytes, order: .reverse)]
     @State private var rowSelection = Set<Finding.ID>()
     @State private var confirmingSelectAll = false
+    @State private var confirmingFilteredCleanup = false
     @State private var showingSkipped = false
     @Environment(\.undoManager) private var undoManager
     /// Closed until asked for, as in Finder and Mail: open, it takes a third
@@ -42,10 +43,36 @@ struct JunkCleanerPage: View {
                 isPresented: $confirmingSelectAll,
                 titleVisibility: .visible
             ) {
-                Button("全选 \(selectableCount) 项") { model.selectEverySelectable() }
+                Button("全选 \(model.selectableCount) 项") { model.selectEverySelectable() }
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("这会同时勾选 \(explicitCategoryNames)。请确认这些文件确实可以清理；被安全规则锁定的项目不会被选中。")
+            }
+            .confirmationDialog(
+                "当前仅显示「\(model.categoryFilter?.title ?? "")」",
+                isPresented: $confirmingFilteredCleanup,
+                titleVisibility: .visible
+            ) {
+                if let activeCategory = model.categoryFilter {
+                    let stats = filteredSelectionStats(for: activeCategory)
+                    if stats.visibleCount > 0 {
+                        Button("仅移入「\(activeCategory.title)」的 \(stats.visibleCount) 项（\(ByteFormat.string(stats.visibleBytes))）") {
+                            Task { await model.performCleanup(onlyIn: activeCategory) }
+                        }
+                    }
+                    Button("移入全部已选 \(model.selection.count) 项（\(ByteFormat.string(model.selectedBytes))）") {
+                        Task { await model.performCleanup() }
+                    }
+                    Button("显示全部类别") {
+                        model.categoryFilter = nil
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                if let activeCategory = model.categoryFilter {
+                    let stats = filteredSelectionStats(for: activeCategory)
+                    Text("除了本类的 \(stats.visibleCount) 项外，还有 \(stats.hiddenCount) 项未显示的其他类别处于勾选状态。为避免误清理隐藏项目，请选择本次要移入隔离区的范围。")
+                }
             }
     }
 
@@ -138,17 +165,8 @@ struct JunkCleanerPage: View {
     }
 
     private var categoryFilterStrip: some View {
-        let barSegments = model.categorySegments.map { (category: $0.category, bytes: $0.bytes) }
-        let presentCategories = ScanCategory.sweepCategories.compactMap { category -> (category: ScanCategory, bytes: Int64, count: Int)? in
-            let matches = model.findings.filter { $0.item.category == category }
-            guard !matches.isEmpty else { return nil }
-            let selectableBytes = matches.filter(\.isSelectable).reduce(Int64(0)) { $0 + $1.item.sizeBytes }
-            return (category: category, bytes: selectableBytes, count: matches.count)
-        }
-        .sorted {
-            if $0.bytes != $1.bytes { return $0.bytes > $1.bytes }
-            return $0.category.title < $1.category.title
-        }
+        let barSegments = model.proportionSegments
+        let presentCategories = model.categorySummaries
 
         return VStack(alignment: .leading, spacing: 8) {
             if !barSegments.isEmpty {
@@ -168,8 +186,10 @@ struct JunkCleanerPage: View {
                     ) {
                         model.categoryFilter = nil
                     }
-                    ForEach(presentCategories, id: \.category) { entry in
-                        let detail = entry.bytes > 0 ? ByteFormat.compact(entry.bytes) : "\(entry.count)"
+                    ForEach(presentCategories) { entry in
+                        let detail = entry.selectableBytes > 0
+                            ? ByteFormat.compact(entry.selectableBytes)
+                            : "\(entry.totalCount) 项"
                         categoryFilterChip(
                             title: entry.category.title,
                             detail: detail,
@@ -389,7 +409,10 @@ struct JunkCleanerPage: View {
     /// like Photos' import bar — and after a cleanup, the result and its undo
     /// take the same place until something is ticked again.
     private var actionBar: some View {
-        HStack(spacing: 14) {
+        let filteredStats = model.categoryFilter.map { filteredSelectionStats(for: $0) }
+        let hasHiddenSelection = (filteredStats?.hiddenCount ?? 0) > 0
+
+        return HStack(spacing: 14) {
             if model.isCleaning {
                 ProgressView(
                     value: Double(model.cleanupProgress.done),
@@ -403,12 +426,18 @@ struct JunkCleanerPage: View {
                 cleanupResult(summary)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("已选 \(ByteFormat.string(model.selectedBytes))")
-                        .font(.headline)
-                        .monospacedDigit()
-                    Text(selectionCaption)
+                    if let filteredStats, hasHiddenSelection {
+                        Text("本类已选 \(filteredStats.visibleCount) 项（\(ByteFormat.string(filteredStats.visibleBytes))）")
+                            .font(.headline)
+                            .monospacedDigit()
+                    } else {
+                        Text("已选 \(ByteFormat.string(model.selectedBytes))")
+                            .font(.headline)
+                            .monospacedDigit()
+                    }
+                    Text(selectionCaption(filteredStats: filteredStats))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(hasHiddenSelection ? Theme.junk : .secondary)
                 }
             }
 
@@ -417,7 +446,11 @@ struct JunkCleanerPage: View {
             selectionMenu
 
             Button("移入隔离区") {
-                Task { await model.performCleanup() }
+                if hasHiddenSelection {
+                    confirmingFilteredCleanup = true
+                } else {
+                    Task { await model.performCleanup() }
+                }
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -483,12 +516,14 @@ struct JunkCleanerPage: View {
         .help("把刚才移入隔离区的文件放回原处（⌘Z）")
     }
 
-    /// What pressing the button will do, including the part it cannot.
-    ///
-    /// This used to be said by a confirmation sheet; the one thing from it
-    /// still worth saying before the click is that rows needing the
-    /// privileged helper will be skipped while it is not installed.
-    private var selectionCaption: String {
+    /// What pressing the button will do, including hidden filtered selections
+    /// and rows needing the privileged helper when it is not installed.
+    private func selectionCaption(
+        filteredStats: (visibleCount: Int, visibleBytes: Int64, hiddenCount: Int)?
+    ) -> String {
+        if let filteredStats, filteredStats.hiddenCount > 0 {
+            return "其他类别另有 \(filteredStats.hiddenCount) 项已选 · 点击将先确认范围"
+        }
         let privileged = model.findings.filter {
             model.selection.contains($0.id) && $0.decision.admission == .allowWithPrivilege
         }.count
@@ -498,19 +533,56 @@ struct JunkCleanerPage: View {
         return "\(model.selection.count) 项 · 移入隔离区后 \(environment.settings.retentionDays) 天释放空间"
     }
 
+    private func filteredSelectionStats(
+        for category: ScanCategory
+    ) -> (visibleCount: Int, visibleBytes: Int64, hiddenCount: Int) {
+        var visibleCount = 0
+        var visibleBytes: Int64 = 0
+        var hiddenCount = 0
+        for finding in model.findings where model.selection.contains(finding.id) {
+            if finding.item.category == category {
+                visibleCount += 1
+                visibleBytes += finding.item.sizeBytes
+            } else {
+                hiddenCount += 1
+            }
+        }
+        return (visibleCount, visibleBytes, hiddenCount)
+    }
+
     private var selectionMenu: some View {
         Menu("选择") {
-            Button("全选") {
+            if let activeCategory = model.categoryFilter {
+                let stats = filteredSelectionStats(for: activeCategory)
+                Button("全选「\(activeCategory.title)」") {
+                    model.selectCategory(activeCategory)
+                }
+                Button("取消勾选「\(activeCategory.title)」") {
+                    model.deselectCategory(activeCategory)
+                }
+                .disabled(stats.visibleCount == 0)
+                if stats.hiddenCount > 0 {
+                    Button("仅保留本类勾选") {
+                        model.keepOnlySelection(in: activeCategory)
+                    }
+                }
+                Divider()
+            }
+            Button(model.categoryFilter == nil ? "全选" : "全局全选") {
                 if model.categoriesNeedingExplicitSelection.isEmpty {
                     model.selectAll()
                 } else {
                     confirmingSelectAll = true
                 }
             }
-            Button("全不选") { model.deselectAll() }
-                .disabled(model.selection.isEmpty)
+            Button(model.categoryFilter == nil ? "全不选" : "全局全不选") {
+                model.deselectAll()
+            }
+            .disabled(model.selection.isEmpty)
             Divider()
-            Button("恢复推荐选择") { model.resetToRecommended() }
+            Button(model.categoryFilter == nil ? "恢复推荐选择" : "恢复全局推荐") {
+                model.resetToRecommended()
+            }
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -523,10 +595,6 @@ struct JunkCleanerPage: View {
         let skipped = model.categoriesNeedingExplicitSelection
         guard !skipped.isEmpty else { return "勾选当前范围内所有可清理的项目" }
         return "全选会先请你确认，因为包含 \(skipped.map(\.title).joined(separator: "、"))"
-    }
-
-    private var selectableCount: Int {
-        model.findings.filter(\.isSelectable).count
     }
 
     private var explicitCategoryNames: String {

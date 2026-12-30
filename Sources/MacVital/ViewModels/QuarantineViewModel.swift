@@ -151,6 +151,8 @@ final class QuarantineViewModel {
                     detail: error.localizedDescription
                 )]
             ))
+            historyEntries = await environment.history.allEntries()
+            await environment.refreshRecentHistory()
             errorMessage = error.localizedDescription
         }
     }
@@ -187,6 +189,8 @@ final class QuarantineViewModel {
                     detail: error.localizedDescription
                 )]
             ))
+            historyEntries = await environment.history.allEntries()
+            await environment.refreshRecentHistory()
             errorMessage = error.localizedDescription
         }
     }

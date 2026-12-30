@@ -54,6 +54,7 @@ struct PulsingStatusDot: View {
         }
         .frame(width: size * 2, height: size * 2)
         .onAppear { startAnimationIfNeeded() }
+        .onDisappear { isPulsing = false }
         .onChange(of: reduceMotion) { _, reduced in
             if reduced {
                 isPulsing = false
@@ -153,33 +154,13 @@ struct SegmentedStorageBar: View {
         spacing: CGFloat,
         minWidth: CGFloat
     ) -> [CGFloat] {
-        guard !values.isEmpty else { return [] }
-        let gaps = CGFloat(max(values.count - 1, 0)) * spacing
-        let usable = max(totalWidth - gaps, 0)
-        guard usable > 0 else { return Array(repeating: 0, count: values.count) }
-
-        let safeDenom = CGFloat(max(denominator, 1))
-        let floorWidth = min(minWidth, usable / CGFloat(values.count))
-        var result = values.map { max(usable * CGFloat(max($0, 0)) / safeDenom, 0) }
-
-        var deficit: CGFloat = 0
-        for index in result.indices where result[index] > 0 && result[index] < floorWidth {
-            deficit += floorWidth - result[index]
-            result[index] = floorWidth
-        }
-
-        if deficit > 0 {
-            let donorIndices = result.indices.filter { result[$0] > floorWidth }
-            let spareTotal = donorIndices.reduce(CGFloat(0)) { $0 + (result[$1] - floorWidth) }
-            if spareTotal > 0 {
-                let ratio = min(deficit / spareTotal, 1)
-                for index in donorIndices {
-                    let spare = result[index] - floorWidth
-                    result[index] -= spare * ratio
-                }
-            }
-        }
-        return result
+        StorageBarLayout.widths(
+            values: values,
+            denominator: denominator,
+            totalWidth: totalWidth,
+            spacing: spacing,
+            minWidth: minWidth
+        )
     }
 }
 
@@ -194,11 +175,13 @@ struct SparklineView: View {
     let series: [SparklineSeries]
     var minimumScale: Double = 1_024
     var gridLines: Int = 2
+    var capacity: Int = 30
 
     var body: some View {
         let series = self.series
         let minimumScale = self.minimumScale
         let gridLines = self.gridLines
+        let capacity = self.capacity
         Canvas { context, size in
             guard size.width > 4, size.height > 4 else { return }
 
@@ -228,6 +211,9 @@ struct SparklineView: View {
             context.stroke(baseline, with: .color(Color.primary.opacity(0.09)), lineWidth: 0.75)
 
             let peak = max(series.flatMap(\.values).max() ?? 0, minimumScale) * 1.15
+            let maxCount = series.map(\.values.count).max() ?? 0
+            let totalSlots = max(capacity, maxCount, 2)
+            let stepX = size.width / CGFloat(totalSlots - 1)
 
             for item in series {
                 let values = item.values
@@ -235,14 +221,15 @@ struct SparklineView: View {
 
                 let points: [CGPoint] = {
                     if values.count == 1 {
-                        let y = size.height - insetBottom - plotHeight * CGFloat(max(values[0], 0) / peak)
-                        return [CGPoint(x: 0, y: y), CGPoint(x: size.width, y: y)]
+                        let clamped = min(max(values[0], 0) / peak, 1)
+                        let y = size.height - insetBottom - plotHeight * CGFloat(clamped)
+                        return [CGPoint(x: max(size.width - stepX, 0), y: y), CGPoint(x: size.width, y: y)]
                     }
-                    let stepX = size.width / CGFloat(values.count - 1)
+                    let startIndex = totalSlots - values.count
                     return values.enumerated().map { index, value in
                         let clamped = min(max(value, 0) / peak, 1)
                         let y = size.height - insetBottom - plotHeight * CGFloat(clamped)
-                        return CGPoint(x: CGFloat(index) * stepX, y: y)
+                        return CGPoint(x: CGFloat(startIndex + index) * stepX, y: y)
                     }
                 }()
 

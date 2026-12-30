@@ -32,14 +32,6 @@ struct RootView: View {
                     initialTab: environment.quarantineInitialTab
                 )
             }
-            .overlay(alignment: .bottom) {
-                if let toast = environment.toast {
-                    ToastPill(message: toast)
-                        .padding(.bottom, 22)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .allowsHitTesting(false)
-                }
-            }
             // 编辑 › 撤销「移入隔离区」, the way every Mac app offers to take
             // back the last thing it did. Registered on the window's undo
             // manager, so ⌘Z and the menu item come from the system.

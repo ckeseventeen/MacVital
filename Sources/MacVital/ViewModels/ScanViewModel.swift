@@ -19,8 +19,25 @@ final class ScanViewModel {
         var skipped: [String]
     }
 
+    struct CategorySummary: Identifiable, Equatable, Sendable {
+        let category: ScanCategory
+        let totalCount: Int
+        let selectableCount: Int
+        let selectableBytes: Int64
+        var id: ScanCategory { category }
+    }
+
     private(set) var phase: Phase = .idle
-    private(set) var findings: [Finding] = []
+    private(set) var findings: [Finding] = [] {
+        didSet { rebuildMetrics() }
+    }
+    private(set) var totalFoundBytes: Int64 = 0
+    private(set) var selectableCount: Int = 0
+    private(set) var categorySummaries: [CategorySummary] = []
+    private(set) var selectableCategorySegments: [CategorySummary] = []
+    private(set) var proportionSegments: [(category: ScanCategory, bytes: Int64)] = []
+    private var summaryByCategory: [ScanCategory: CategorySummary] = [:]
+
     var selection: Set<UUID> = []
     var enabledCategories: Set<ScanCategory> = Set(ScanCategory.sweepCategories)
     var categoryFilter: ScanCategory? = nil
@@ -71,28 +88,57 @@ final class ScanViewModel {
         findings.filter { selection.contains($0.id) }.reduce(0) { $0 + $1.item.sizeBytes }
     }
 
-    var totalFoundBytes: Int64 {
-        findings.filter(\.isSelectable).reduce(0) { $0 + $1.item.sizeBytes }
-    }
-
     func bytes(in category: ScanCategory) -> Int64 {
-        findings.filter { $0.item.category == category && $0.isSelectable }
-            .reduce(0) { $0 + $1.item.sizeBytes }
+        summaryByCategory[category]?.selectableBytes ?? 0
     }
 
     func count(in category: ScanCategory) -> Int {
-        findings.filter { $0.item.category == category && $0.isSelectable }.count
+        summaryByCategory[category]?.selectableCount ?? 0
     }
 
-    var categorySegments: [(category: ScanCategory, bytes: Int64, count: Int)] {
-        ScanCategory.sweepCategories.compactMap { category in
-            let total = bytes(in: category)
-            guard total > 0 else { return nil }
-            return (category: category, bytes: total, count: count(in: category))
+    var categorySegments: [CategorySummary] {
+        selectableCategorySegments
+    }
+
+    private func rebuildMetrics() {
+        var totalBytes: Int64 = 0
+        var totalSelectable = 0
+        var buckets: [ScanCategory: (total: Int, selectable: Int, bytes: Int64)] = [:]
+
+        for finding in findings {
+            let category = finding.item.category
+            var entry = buckets[category] ?? (total: 0, selectable: 0, bytes: 0)
+            entry.total += 1
+            if finding.isSelectable {
+                entry.selectable += 1
+                entry.bytes += finding.item.sizeBytes
+                totalSelectable += 1
+                totalBytes += finding.item.sizeBytes
+            }
+            buckets[category] = entry
+        }
+
+        let ordered = buckets.map { category, entry in
+            CategorySummary(
+                category: category,
+                totalCount: entry.total,
+                selectableCount: entry.selectable,
+                selectableBytes: entry.bytes
+            )
         }
         .sorted {
-            if $0.bytes != $1.bytes { return $0.bytes > $1.bytes }
+            if $0.selectableBytes != $1.selectableBytes { return $0.selectableBytes > $1.selectableBytes }
+            if $0.selectableCount != $1.selectableCount { return $0.selectableCount > $1.selectableCount }
             return $0.category.title < $1.category.title
+        }
+
+        totalFoundBytes = totalBytes
+        selectableCount = totalSelectable
+        summaryByCategory = Dictionary(uniqueKeysWithValues: ordered.map { ($0.category, $0) })
+        categorySummaries = ordered
+        selectableCategorySegments = ordered.filter { $0.selectableCount > 0 }
+        proportionSegments = ordered.compactMap { summary in
+            summary.selectableBytes > 0 ? (category: summary.category, bytes: summary.selectableBytes) : nil
         }
     }
 
@@ -245,11 +291,27 @@ final class ScanViewModel {
         selection.formUnion(CleanPlanBuilder.selectEverySelectable(in: findings))
     }
 
+    func selectCategory(_ category: ScanCategory) {
+        selection.formUnion(CleanPlanBuilder.selectAll(in: category, findings: findings))
+    }
+
+    func deselectCategory(_ category: ScanCategory) {
+        let ids = Set(findings.lazy.filter { $0.item.category == category }.map(\.id))
+        selection.subtract(ids)
+    }
+
+    func keepOnlySelection(in category: ScanCategory) {
+        let ids = Set(findings.lazy.filter { $0.item.category == category }.map(\.id))
+        selection.formIntersection(ids)
+    }
+
     /// Categories the current scope's "select all" deliberately leaves alone,
     /// so the UI can say so rather than looking broken.
     var categoriesNeedingExplicitSelection: [ScanCategory] {
-        Array(Set(findings.filter { $0.isSelectable && $0.item.category.requiresExplicitSelection }
-            .map(\.item.category))).sorted { $0.title < $1.title }
+        selectableCategorySegments
+            .filter { $0.category.requiresExplicitSelection }
+            .map(\.category)
+            .sorted { $0.title < $1.title }
     }
 
     func deselectAll() {
@@ -263,22 +325,29 @@ final class ScanViewModel {
 
     // MARK: - Clean
 
-    func performCleanup() async {
+    func performCleanup(onlyIn category: ScanCategory? = nil) async {
         // Not while an undo is putting files back: the undo ends by setting
         // the phase itself, which would drop this cleanup out of `.cleaning`
         // halfway through and re-enable scanning over it.
-        guard phase == .results, !isUndoing, !selection.isEmpty else { return }
+        guard phase == .results, !isUndoing else { return }
+        let targetSelection: Set<UUID>
+        if let category {
+            let categoryIDs = Set(findings.lazy.filter { $0.item.category == category }.map(\.id))
+            targetSelection = selection.intersection(categoryIDs)
+        } else {
+            targetSelection = selection
+        }
+        guard !targetSelection.isEmpty else { return }
         scanGeneration += 1 // Invalidate any revalidation still evaluating old rows.
         phase = .cleaning
-        cleanupProgress = (0, selection.count)
+        cleanupProgress = (0, targetSelection.count)
 
         let coordinator = environment.coordinator
         let snapshot = findings
-        let selected = selection
 
         let outcome = await coordinator.execute(
             findings: snapshot,
-            selection: selected,
+            selection: targetSelection,
             progress: { done, total, name in
                 Task { @MainActor [weak self] in
                     self?.cleanupProgress = (done, total)
@@ -289,7 +358,7 @@ final class ScanViewModel {
 
         let removedPaths = Set(outcome.removed.map(\.originalPath))
         findings.removeAll { removedPaths.contains($0.item.path) }
-        selection = []
+        selection.subtract(targetSelection)
         if !outcome.removed.isEmpty {
             lastCleanup = LastCleanup(
                 records: outcome.removed,
@@ -321,6 +390,13 @@ final class ScanViewModel {
             removedCount: outcome.removed.count,
             skipped: outcome.skipped.map { "\($0.item.displayName)：\($0.reason)" }
         )
+        if category != nil, !selection.isEmpty, !outcome.removed.isEmpty {
+            environment.showToast(
+                "已移入隔离区 \(ByteFormat.string(outcome.quarantinedBytes))（⌘Z 可撤销）",
+                systemImage: "checkmark.circle.fill",
+                tint: .success
+            )
+        }
         // Straight back to the list. There is no confirmation step before
         // this and no summary page after it: everything moved is in the
         // quarantine for the retention window, and ⌘Z or 撤销 in the action

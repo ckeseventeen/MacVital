@@ -1,7 +1,7 @@
 import SwiftUI
 import MacVitalKit
 
-/// The four destinations from the design spec.
+/// The top-level destinations in PureMark.
 enum AppPage: String, CaseIterable, Identifiable {
     case dashboard
     case junk
@@ -52,7 +52,7 @@ enum AppPage: String, CaseIterable, Identifiable {
 
     var accentColor: Color {
         switch self {
-        case .dashboard: return Theme.brandEnd
+        case .dashboard: return Theme.accent
         case .junk: return .orange
         case .uninstall: return .red
         case .startup: return .indigo
@@ -97,6 +97,7 @@ struct AppShell: View {
     @Environment(ScreenRecorder.self) private var recorder
     @Environment(LiveBroadcaster.self) private var live
     @Environment(ScreenPenController.self) private var pen
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The page this window was last showing, restored at launch the way
     /// Finder and System Settings come back to where you left them.
@@ -160,7 +161,7 @@ struct AppShell: View {
             return ("画笔", .orange)
         }
         if model.isScanning {
-            return ("扫描中", Theme.brandEnd)
+            return ("扫描中", Theme.accent)
         }
         return nil
     }
@@ -186,7 +187,7 @@ struct AppShell: View {
                 .font(.body.weight(isSelected ? .semibold : .regular))
                 .lineLimit(1)
             Spacer(minLength: 4)
-            trailingBadge(for: page)
+            trailingBadge(for: page, isSelected: isSelected)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -194,29 +195,33 @@ struct AppShell: View {
     }
 
     @ViewBuilder
-    private func trailingBadge(for page: AppPage) -> some View {
+    private func trailingBadge(for page: AppPage, isSelected: Bool) -> some View {
         switch page {
         case .junk:
             if model.isScanning {
-                SidebarLivePill(text: "扫描中", color: Theme.brandEnd)
+                SidebarLivePill(text: "扫描中", color: Theme.accent, isSelected: isSelected)
             } else if model.totalFoundBytes > 0 {
-                Text(ByteFormat.compact(model.totalFoundBytes))
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.junk)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Theme.junk.opacity(0.14), in: Capsule())
+                sidebarCountPill(
+                    text: ByteFormat.compact(model.totalFoundBytes),
+                    tint: Theme.junk,
+                    isSelected: isSelected
+                )
+            } else if model.selectableCount > 0 {
+                sidebarCountPill(
+                    text: "\(model.selectableCount) 项",
+                    tint: Theme.junk,
+                    isSelected: isSelected
+                )
             }
         case .record:
             if recorder.state.isRecording {
-                SidebarLivePill(text: "REC", color: Theme.liveRed)
+                SidebarLivePill(text: "REC", color: Theme.liveRed, isSelected: isSelected)
             } else if live.isBroadcasting {
-                SidebarLivePill(text: "LIVE", color: .indigo)
+                SidebarLivePill(text: "LIVE", color: .indigo, isSelected: isSelected)
             }
         case .annotate:
             if pen.isActive {
-                SidebarLivePill(text: "绘制中", color: .orange)
+                SidebarLivePill(text: "绘制中", color: .orange, isSelected: isSelected)
             }
         case .whiteboard:
             let count = environment.whiteboard.boards.count
@@ -224,14 +229,30 @@ struct AppShell: View {
                 Text("\(count)")
                     .font(.caption2.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isSelected ? Color.white : .secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
-                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                    .background(
+                        isSelected ? Color.white.opacity(0.22) : Color.secondary.opacity(0.14),
+                        in: Capsule()
+                    )
             }
         default:
             EmptyView()
         }
+    }
+
+    private func sidebarCountPill(text: String, tint: Color, isSelected: Bool) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(isSelected ? Color.white : tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                isSelected ? Color.white.opacity(0.22) : tint.opacity(0.14),
+                in: Capsule()
+            )
     }
 
     // MARK: - Detail
@@ -244,6 +265,19 @@ struct AppShell: View {
             // content column — see `permissionBannerInset`.
             .permissionBannerInset(
                 isEnabled: environment.page.needsFullDiskAccess && environment.page != .junk
+            )
+            .overlay(alignment: .top) {
+                if let toast = environment.toast {
+                    ToastPill(message: toast)
+                        .id(toast.id)
+                        .padding(.top, 12)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                }
+            }
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86),
+                value: environment.toast?.id
             )
             .navigationTitle(environment.page.title)
     }
@@ -321,7 +355,7 @@ private struct SidebarIcon: View {
                 if isSelected {
                     shape.fill(
                         LinearGradient(
-                            colors: [tint.opacity(0.85), tint],
+                            colors: [tint.opacity(0.88), tint],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -332,8 +366,8 @@ private struct SidebarIcon: View {
             }
             .overlay(
                 shape.strokeBorder(
-                    isSelected ? Color.white.opacity(0.25) : tint.opacity(0.18),
-                    lineWidth: 0.6
+                    isSelected ? Color.white.opacity(0.38) : tint.opacity(0.20),
+                    lineWidth: isSelected ? 0.8 : 0.6
                 )
             )
             .accessibilityHidden(true)
@@ -343,19 +377,21 @@ private struct SidebarIcon: View {
 private struct SidebarLivePill: View {
     let text: String
     let color: Color
+    var isSelected: Bool = false
 
     var body: some View {
+        let foreground: Color = isSelected ? .white : color
         HStack(spacing: 3) {
-            PulsingStatusDot(color: color, size: 5)
+            PulsingStatusDot(color: foreground, size: 5)
             Text(text)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(color)
+                .foregroundStyle(foreground)
                 .lineLimit(1)
         }
         .padding(.leading, 3)
         .padding(.trailing, 6)
         .padding(.vertical, 2)
-        .background(color.opacity(0.14), in: Capsule())
+        .background(isSelected ? Color.white.opacity(0.22) : color.opacity(0.14), in: Capsule())
     }
 }
 
@@ -370,15 +406,18 @@ private struct SidebarQuarantineButton: View {
 
     private var count: Int { environment.quarantineRecords.count }
     private var bytes: Int64 { environment.quarantineBytes }
+    private var hasItems: Bool { count > 0 }
 
     private var iconTint: Color {
         if isCorrupted { return Theme.junk }
-        return bytes > 0 ? Theme.brandEnd : .secondary
+        return hasItems ? Theme.accent : .secondary
     }
 
     private var statusText: String {
         if isCorrupted { return "清单异常" }
-        if bytes > 0 { return "\(count) 项 · \(ByteFormat.compact(bytes))" }
+        if hasItems {
+            return bytes > 0 ? "\(count) 项 · \(ByteFormat.compact(bytes))" : "\(count) 项"
+        }
         return "空"
     }
 
@@ -398,9 +437,9 @@ private struct SidebarQuarantineButton: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Text(statusText)
-                    .font(.caption2.weight(isCorrupted || bytes > 0 ? .semibold : .regular))
+                    .font(.caption2.weight(isCorrupted || hasItems ? .semibold : .regular))
                     .monospacedDigit()
-                    .foregroundStyle(isCorrupted ? Theme.junk : (bytes > 0 ? Theme.secondaryLabel : Theme.tertiaryLabel))
+                    .foregroundStyle(isCorrupted ? Theme.junk : (hasItems ? Theme.secondaryLabel : Theme.tertiaryLabel))
                     .lineLimit(1)
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
@@ -443,9 +482,10 @@ private struct StorageFooter: View {
         } label: {
             VStack(alignment: .leading, spacing: 7) {
                 if let disk = environment.diskSpace {
-                    let reclaimable = min(max(model.totalFoundBytes, 0), disk.used)
-                    let quarantined = min(max(environment.quarantineBytes, 0), max(disk.used - reclaimable, 0))
-                    let systemUsed = max(disk.used - reclaimable - quarantined, 0)
+                    let breakdown = disk.breakdown(
+                        reclaimable: model.totalFoundBytes,
+                        quarantined: environment.quarantineBytes
+                    )
                     let almostFull = disk.usedFraction > 0.9
 
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -467,15 +507,15 @@ private struct StorageFooter: View {
 
                     SegmentedStorageBar(
                         segments: [
-                            .init(id: "other", label: "系统与应用", bytes: systemUsed, color: almostFull ? Theme.junk : Theme.brandEnd),
-                            .init(id: "reclaimable", label: "可回收", bytes: reclaimable, color: .orange),
-                            .init(id: "quarantine", label: "隔离区", bytes: quarantined, color: .indigo),
+                            .init(id: "other", label: "系统与应用", bytes: breakdown.systemUsed, color: almostFull ? Theme.junk : Theme.accent),
+                            .init(id: "reclaimable", label: "可回收", bytes: breakdown.reclaimable, color: .orange),
+                            .init(id: "quarantine", label: "隔离区", bytes: breakdown.quarantined, color: .indigo),
                         ],
                         height: 6,
                         totalOverride: disk.total
                     )
                     .accessibilityLabel("存储空间")
-                    .accessibilityValue("已用 \(Int(disk.usedFraction * 100))%")
+                    .accessibilityValue("已用 \(Int((disk.usedFraction * 100).rounded()))%")
 
                     Text("已用 \(Int((disk.usedFraction * 100).rounded()))% · \(ByteFormat.compact(disk.used)) / \(ByteFormat.compact(disk.total))")
                         .font(.caption2)

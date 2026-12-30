@@ -65,12 +65,15 @@ private struct GlassPanelModifier: ViewModifier {
     let cornerRadius: CGFloat
     let tinted: Color?
 
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background {
                 ZStack {
-                    shape.fill(Theme.cardFill)
+                    shape.fill(reduceTransparency ? Theme.surface : Theme.cardFill)
                     if let tinted {
                         shape.fill(
                             LinearGradient(
@@ -82,7 +85,13 @@ private struct GlassPanelModifier: ViewModifier {
                     }
                 }
             }
-            .overlay(shape.strokeBorder(Theme.cardRimGradient, lineWidth: 0.75))
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(Theme.strongSeparator, lineWidth: 1)
+                } else {
+                    shape.strokeBorder(Theme.cardRimGradient, lineWidth: 0.75)
+                }
+            }
             .shadow(color: Theme.cardShadow, radius: 10, x: 0, y: 3)
     }
 }
@@ -91,12 +100,15 @@ private struct HeroPanelModifier: ViewModifier {
     let cornerRadius: CGFloat
     let accent: Color
 
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background {
                 ZStack {
-                    shape.fill(Theme.cardFill)
+                    shape.fill(reduceTransparency ? Theme.surface : Theme.cardFill)
                     GeometryReader { proxy in
                         let maxDim = max(proxy.size.width, proxy.size.height)
                         ZStack {
@@ -107,7 +119,7 @@ private struct HeroPanelModifier: ViewModifier {
                                 endRadius: maxDim * 0.75
                             )
                             RadialGradient(
-                                colors: [Color.indigo.opacity(0.09), Color.clear],
+                                colors: [accent.opacity(0.08), Color.clear],
                                 center: .bottomTrailing,
                                 startRadius: 10,
                                 endRadius: maxDim * 0.65
@@ -117,16 +129,20 @@ private struct HeroPanelModifier: ViewModifier {
                     .clipShape(shape)
                 }
             }
-            .overlay(
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [accent.opacity(0.30), Theme.cardRimBottom],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.9
-                )
-            )
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(Theme.strongSeparator, lineWidth: 1)
+                } else {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [accent.opacity(0.30), Theme.cardRimBottom],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.9
+                    )
+                }
+            }
             .shadow(color: Theme.elevatedShadow, radius: 18, x: 0, y: 7)
     }
 }

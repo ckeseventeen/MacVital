@@ -23,9 +23,9 @@ enum Theme {
     /// see the brand, users who chose an accent in System Settings see theirs.
     /// A hardcoded hex ignored that choice in this app alone.
     static let accent = Color.accentColor
-    /// Brand blue gradient echoing Tools/MakeAppIcon.swift.
-    static let brandStart = Color(hex: 0x61A8FC)
-    static let brandEnd = Color(hex: 0x2166D9)
+    /// Brand blue gradient echoing Tools/MakeAppIcon.swift, brighter in Dark Mode.
+    static let brandStart = Color.adaptive(light: Color(hex: 0x61A8FC), dark: Color(hex: 0x6DB5FF))
+    static let brandEnd = Color.adaptive(light: Color(hex: 0x2166D9), dark: Color(hex: 0x4C9AFF))
     static let brandGradient = LinearGradient(
         colors: [brandStart, brandEnd],
         startPoint: .topLeading,
@@ -40,16 +40,6 @@ enum Theme {
     )
     /// Free space, success.
     static let success = Color.green
-    static let successGradient = LinearGradient(
-        colors: [Color(hex: 0x34D399), Color(hex: 0x16A34A)],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
-    static let indigoGradient = LinearGradient(
-        colors: [Color(hex: 0x7C74F9), Color(hex: 0x4F46E5)],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
     /// Live recording indicator red.
     static let liveRed = Color(hex: 0xFF3B30)
     /// Download telemetry cyan-blue.
@@ -186,17 +176,16 @@ struct ProgressRing<Center: View>: View {
         ZStack {
             Circle()
                 .stroke(Color.primary.opacity(0.08), lineWidth: lineWidth)
-            if showsGlow, clamped > 0.01 {
-                Circle()
-                    .trim(from: 0, to: clamped)
-                    .stroke(tint.opacity(0.32), style: strokeStyle)
-                    .rotationEffect(.degrees(-90))
-                    .blur(radius: 6)
-            }
             Circle()
                 .trim(from: 0, to: max(clamped, 0.004))
                 .stroke(activeStyle, style: strokeStyle)
                 .rotationEffect(.degrees(-90))
+                .shadow(
+                    color: showsGlow && clamped > 0.01 ? tint.opacity(0.36) : .clear,
+                    radius: 6,
+                    x: 0,
+                    y: 0
+                )
                 .animation(
                     reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.85),
                     value: clamped

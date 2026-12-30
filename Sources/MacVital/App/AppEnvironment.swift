@@ -184,12 +184,17 @@ final class AppEnvironment {
 
     // MARK: - Menu bar
 
-    /// Called on launch and whenever the setting changes. The status item owns
-    /// the monitor's lifetime — no point sampling interface counters once a
-    /// second for a readout nobody is showing.
+    /// Called on launch and whenever menu bar preferences change.
     func applyMenuBarSetting() {
+        applyMenuBarSpeedSetting()
+        applyMenuBarPenSetting()
+    }
+
+    /// Updates only the throughput status item. The monitor uses consumer
+    /// reference counting so the dashboard card can share it independently.
+    func applyMenuBarSpeedSetting() {
         // The status items are AppKit, so they are told about changes
-        // explicitly rather than observed. Both callbacks hand over the value
+        // explicitly rather than observed. The callback hands over the value
         // the item renders, after it has been stored — never a "something is
         // about to change" signal that would leave the item one sample behind.
         if settings.showMenuBarSpeed {
@@ -201,7 +206,10 @@ final class AppEnvironment {
             networkSpeeds.onSample = nil
             menuBar.hide()
         }
+    }
 
+    /// Updates only the screen-tools status item without touching speed telemetry.
+    func applyMenuBarPenSetting() {
         if settings.showMenuBarPen {
             menuBar.showPenItem()
             screenPen.onActiveChange = { [weak self] in self?.menuBar.refreshPenItem() }
@@ -240,15 +248,11 @@ final class AppEnvironment {
     ) {
         toastDismissTask?.cancel()
         let message = ToastMessage(text: text, systemImage: systemImage, tint: tint)
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-            toast = message
-        }
+        toast = message
         toastDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(2400))
             guard !Task.isCancelled, let self, self.toast?.id == message.id else { return }
-            withAnimation(.easeOut(duration: 0.25)) {
-                self.toast = nil
-            }
+            self.toast = nil
         }
     }
 

@@ -1,7 +1,8 @@
 import Foundation
 import Darwin
+import Observation
 
-/// Live throughput for the menu bar.
+/// Live throughput for the menu bar and dashboard telemetry card.
 ///
 /// Reads the kernel's per-interface byte counters and differences them over
 /// time. Uses `sysctl(NET_RT_IFLIST2)` rather than the more obvious
@@ -12,6 +13,12 @@ import Darwin
 @Observable
 final class NetworkSpeedMonitor {
     typealias Sample = NetworkByteCounters
+
+    enum Consumer: Hashable, Sendable {
+        case menuBar
+        case dashboard
+        case legacyDefault
+    }
 
     /// Bytes per second, smoothed.
     private(set) var downloadRate: Double = 0
@@ -31,22 +38,27 @@ final class NetworkSpeedMonitor {
     /// — the same push, minus a framework.
     @ObservationIgnored var onSample: ((_ download: Double, _ upload: Double) -> Void)?
 
-    private var activeConsumers: Set<String> = []
-    private let historyLimit = 30
+    private var activeConsumers: Set<Consumer> = []
+    let historyLimit = 30
     private var previous: Sample?
     private var previousTime: CFAbsoluteTime?
-    private var timer: Timer?
+    @ObservationIgnored private let timerBox = TimerBox()
+    @ObservationIgnored private let sampleProvider: () -> Sample?
 
     /// Exponential smoothing. Raw per-second deltas jitter enough to make the
     /// menu bar text flicker; this keeps it readable without lagging visibly.
     private let smoothing = 0.4
 
-    var isRunning: Bool { timer != nil }
+    var isRunning: Bool { timerBox.isScheduled }
 
-    func acquire(consumer: String) {
+    init(sampleProvider: (() -> Sample?)? = nil) {
+        self.sampleProvider = sampleProvider ?? Self.read
+    }
+
+    func acquire(consumer: Consumer) {
         activeConsumers.insert(consumer)
-        guard timer == nil else { return }
-        previous = Self.read()
+        guard !timerBox.isScheduled else { return }
+        previous = sampleProvider()
         previousTime = CFAbsoluteTimeGetCurrent()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
@@ -54,14 +66,13 @@ final class NetworkSpeedMonitor {
         // `.common` so the rate keeps updating while a menu is open or the
         // window is being dragged.
         RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        timerBox.set(timer)
     }
 
-    func release(consumer: String) {
+    func release(consumer: Consumer) {
         activeConsumers.remove(consumer)
         guard activeConsumers.isEmpty else { return }
-        timer?.invalidate()
-        timer = nil
+        timerBox.invalidate()
         previous = nil
         previousTime = nil
         downloadRate = 0
@@ -71,19 +82,18 @@ final class NetworkSpeedMonitor {
     }
 
     func start() {
-        acquire(consumer: "default")
+        acquire(consumer: .legacyDefault)
     }
 
     func stop() {
-        release(consumer: "default")
+        release(consumer: .legacyDefault)
     }
 
-    private func tick() {
-        let now = CFAbsoluteTimeGetCurrent()
+    func step(at now: CFAbsoluteTime) {
         // A failed read skips the second and keeps the last good baseline.
         // It used to count as all-zero counters, and the next good read then
         // differenced every byte since boot into a single "second".
-        guard let sample = Self.read() else { return }
+        guard let sample = sampleProvider() else { return }
         defer {
             previous = sample
             previousTime = now
@@ -111,6 +121,10 @@ final class NetworkSpeedMonitor {
         }
 
         onSample?(downloadRate, uploadRate)
+    }
+
+    private func tick() {
+        step(at: CFAbsoluteTimeGetCurrent())
     }
 
     // MARK: - Kernel counters
@@ -148,5 +162,36 @@ enum SpeedFormat {
         if value < 10_000_000 { return String(format: "%.1f MB/s", value / 1_000_000) }
         if value < 1_000_000_000 { return String(format: "%.0f MB/s", value / 1_000_000) }
         return String(format: "%.1f GB/s", value / 1_000_000_000)
+    }
+}
+
+private final class TimerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timer: Timer?
+
+    var isScheduled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return timer != nil
+    }
+
+    func set(_ newTimer: Timer?) {
+        lock.lock()
+        let old = timer
+        timer = newTimer
+        lock.unlock()
+        old?.invalidate()
+    }
+
+    func invalidate() {
+        set(nil)
+    }
+
+    deinit {
+        lock.lock()
+        let old = timer
+        timer = nil
+        lock.unlock()
+        old?.invalidate()
     }
 }
