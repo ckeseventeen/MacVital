@@ -40,17 +40,8 @@ extension View {
     ///
     /// Falls back to a material below macOS 26, which is what floating chrome
     /// looked like before the glass API existed.
-    @ViewBuilder
     func floatingGlass(cornerRadius: CGFloat = Theme.Radius.card) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(macOS 26.0, *) {
-            self.glassEffect(.regular, in: shape)
-        } else {
-            self
-                .background(.regularMaterial, in: shape)
-                .overlay(shape.strokeBorder(Theme.cardRimGradient, lineWidth: 0.75))
-                .shadow(color: Theme.elevatedShadow, radius: 14, x: 0, y: 6)
-        }
+        modifier(FloatingGlassModifier(cornerRadius: cornerRadius))
     }
 
     /// A recessed well inside a card: stat tiles, chips, inline fields.
@@ -58,6 +49,37 @@ extension View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return background(Theme.well, in: shape)
             .overlay(shape.strokeBorder(Theme.separator.opacity(0.38), lineWidth: 0.5))
+    }
+}
+
+private struct FloatingGlassModifier: ViewModifier {
+    let cornerRadius: CGFloat
+
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background {
+                    if reduceTransparency {
+                        shape.fill(Theme.surface)
+                    } else {
+                        shape.fill(.regularMaterial)
+                    }
+                }
+                .overlay {
+                    if contrast == .increased {
+                        shape.strokeBorder(Theme.strongSeparator, lineWidth: 1)
+                    } else {
+                        shape.strokeBorder(Theme.cardRimGradient, lineWidth: 0.75)
+                    }
+                }
+                .shadow(color: Theme.elevatedShadow, radius: 14, x: 0, y: 6)
+        }
     }
 }
 

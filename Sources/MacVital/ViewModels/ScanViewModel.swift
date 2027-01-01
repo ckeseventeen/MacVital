@@ -270,6 +270,7 @@ final class ScanViewModel {
 
     func toggle(_ finding: Finding) {
         guard finding.isSelectable else { return }
+        lastSummary = nil
         if selection.contains(finding.id) {
             selection.remove(finding.id)
         } else {
@@ -282,26 +283,41 @@ final class ScanViewModel {
     /// once, and a global 全选 was quietly ticking every large file and
     /// duplicate the design says must be approved one at a time.
     func selectAll() {
+        lastSummary = nil
         selection.formUnion(CleanPlanBuilder.selectAll(in: nil, findings: findings))
     }
 
     /// Called only after the user confirms that global selection also includes
     /// large files, duplicates, and empty folders.
     func selectEverySelectable() {
+        lastSummary = nil
         selection.formUnion(CleanPlanBuilder.selectEverySelectable(in: findings))
     }
 
     func selectCategory(_ category: ScanCategory) {
+        lastSummary = nil
         selection.formUnion(CleanPlanBuilder.selectAll(in: category, findings: findings))
     }
 
     func deselectCategory(_ category: ScanCategory) {
+        lastSummary = nil
         let ids = Set(findings.lazy.filter { $0.item.category == category }.map(\.id))
         selection.subtract(ids)
     }
 
     func keepOnlySelection(in category: ScanCategory) {
+        lastSummary = nil
         let ids = Set(findings.lazy.filter { $0.item.category == category }.map(\.id))
+        selection.formIntersection(ids)
+    }
+
+    func deselect(ids: Set<UUID>) {
+        lastSummary = nil
+        selection.subtract(ids)
+    }
+
+    func keepOnlySelection(in ids: Set<UUID>) {
+        lastSummary = nil
         selection.formIntersection(ids)
     }
 
@@ -315,30 +331,27 @@ final class ScanViewModel {
     }
 
     func deselectAll() {
+        lastSummary = nil
         selection = []
     }
 
     /// Reset to what the rules and the model agree on, discarding manual edits.
     func resetToRecommended() {
+        lastSummary = nil
         selection = CleanPlanBuilder.defaultSelection(for: findings, rules: environment.rules)
     }
 
     // MARK: - Clean
 
-    func performCleanup(onlyIn category: ScanCategory? = nil) async {
+    func performCleanup(onlyIDs allowedIDs: Set<UUID>? = nil) async {
         // Not while an undo is putting files back: the undo ends by setting
         // the phase itself, which would drop this cleanup out of `.cleaning`
         // halfway through and re-enable scanning over it.
         guard phase == .results, !isUndoing else { return }
-        let targetSelection: Set<UUID>
-        if let category {
-            let categoryIDs = Set(findings.lazy.filter { $0.item.category == category }.map(\.id))
-            targetSelection = selection.intersection(categoryIDs)
-        } else {
-            targetSelection = selection
-        }
+        let targetSelection = allowedIDs.map { selection.intersection($0) } ?? selection
         guard !targetSelection.isEmpty else { return }
         scanGeneration += 1 // Invalidate any revalidation still evaluating old rows.
+        lastSummary = nil
         phase = .cleaning
         cleanupProgress = (0, targetSelection.count)
 
@@ -358,7 +371,9 @@ final class ScanViewModel {
 
         let removedPaths = Set(outcome.removed.map(\.originalPath))
         findings.removeAll { removedPaths.contains($0.item.path) }
+        let remainingIDs = Set(findings.map(\.id))
         selection.subtract(targetSelection)
+        selection.formIntersection(remainingIDs)
         if !outcome.removed.isEmpty {
             lastCleanup = LastCleanup(
                 records: outcome.removed,
@@ -390,12 +405,26 @@ final class ScanViewModel {
             removedCount: outcome.removed.count,
             skipped: outcome.skipped.map { "\($0.item.displayName)：\($0.reason)" }
         )
-        if category != nil, !selection.isEmpty, !outcome.removed.isEmpty {
-            environment.showToast(
-                "已移入隔离区 \(ByteFormat.string(outcome.quarantinedBytes))（⌘Z 可撤销）",
-                systemImage: "checkmark.circle.fill",
-                tint: .success
-            )
+        if allowedIDs != nil {
+            if !outcome.removed.isEmpty && outcome.skipped.isEmpty {
+                environment.showToast(
+                    "已移入隔离区 \(ByteFormat.string(outcome.quarantinedBytes))（⌘Z 可撤销）",
+                    systemImage: "checkmark.circle.fill",
+                    tint: .success
+                )
+            } else if !outcome.removed.isEmpty && !outcome.skipped.isEmpty {
+                environment.showToast(
+                    "已移入 \(outcome.removed.count) 项，\(outcome.skipped.count) 项被跳过",
+                    systemImage: "exclamationmark.triangle.fill",
+                    tint: .warning
+                )
+            } else if !outcome.skipped.isEmpty {
+                environment.showToast(
+                    "本批 \(outcome.skipped.count) 项均被跳过，可在底栏查看原因",
+                    systemImage: "exclamationmark.triangle.fill",
+                    tint: .warning
+                )
+            }
         }
         // Straight back to the list. There is no confirmation step before
         // this and no summary page after it: everything moved is in the

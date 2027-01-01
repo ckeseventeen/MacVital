@@ -11,17 +11,20 @@ struct DashboardHeroCard: View {
 
     private var almostFull: Bool { (disk?.usedFraction ?? 0) > 0.9 }
     private var hasFindings: Bool { model.selectableCount > 0 }
+    private var hasLockedOnlyFindings: Bool { !hasFindings && !model.findings.isEmpty }
+    private var hasScanWarnings: Bool { !hasFindings && model.phase == .results && !model.scanWarnings.isEmpty }
+    private var needsAttentionFromScan: Bool { hasLockedOnlyFindings || hasScanWarnings }
     private var clampedProgress: Double { min(max(model.progressFraction, 0), 1) }
 
     private var accent: Color {
         if model.isScanning { return Theme.accent }
-        if almostFull || hasFindings { return Theme.junk }
+        if almostFull || hasFindings || needsAttentionFromScan { return Theme.junk }
         return Theme.accent
     }
 
     private var ringGradient: LinearGradient {
         if model.isScanning { return Theme.brandGradient }
-        if almostFull || hasFindings { return Theme.warningGradient }
+        if almostFull || hasFindings || needsAttentionFromScan { return Theme.warningGradient }
         return Theme.brandGradient
     }
 
@@ -40,6 +43,12 @@ struct DashboardHeroCard: View {
         if hasFindings {
             return ("发现可回收空间", "sparkles", Theme.junk)
         }
+        if hasLockedOnlyFindings {
+            return ("发现已锁定项目", "lock.fill", Theme.junk)
+        }
+        if hasScanWarnings {
+            return ("扫描未完整完成", "exclamationmark.triangle.fill", Theme.junk)
+        }
         return ("存储健康", "checkmark.shield.fill", Theme.success)
     }
 
@@ -52,6 +61,12 @@ struct DashboardHeroCard: View {
                 return "发现 \(ByteFormat.string(model.totalFoundBytes)) 可回收空间"
             }
             return "发现 \(model.selectableCount) 项可清理项目"
+        }
+        if hasLockedOnlyFindings {
+            return "发现 \(model.findings.count) 项（当前均已锁定）"
+        }
+        if hasScanWarnings {
+            return "扫描未完整完成"
         }
         if let disk {
             if almostFull {
@@ -68,6 +83,12 @@ struct DashboardHeroCard: View {
         }
         if hasFindings {
             return "上次扫描耗时 \(String(format: "%.1f", model.lastScanDuration)) 秒，共 \(model.findings.count) 项（可清理 \(model.selectableCount) 项）；清理先移入隔离区，可随时还原。"
+        }
+        if hasLockedOnlyFindings {
+            return "上次扫描耗时 \(String(format: "%.1f", model.lastScanDuration)) 秒，命中项目均受规则保护、正在使用或缺少权限。"
+        }
+        if hasScanWarnings {
+            return model.scanWarnings.first ?? "部分目录未能扫描，可前往垃圾清理页查看详情或授权后重试。"
         }
         if let disk {
             if almostFull {
@@ -118,6 +139,19 @@ struct DashboardHeroCard: View {
                         if hasFindings {
                             Button(action: onReviewResults) {
                                 Label("查看可清理项目", systemImage: "arrow.right.circle.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.junk)
+                            .controlSize(.large)
+
+                            Button(action: onStartScan) {
+                                Label("重新扫描", systemImage: "arrow.clockwise")
+                            }
+                            .controlSize(.large)
+                            .disabled(model.isCleaning)
+                        } else if needsAttentionFromScan {
+                            Button(action: onReviewResults) {
+                                Label("查看扫描结果", systemImage: "arrow.right.circle.fill")
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(Theme.junk)

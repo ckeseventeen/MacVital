@@ -187,7 +187,7 @@ struct AppShell: View {
                 .font(.body.weight(isSelected ? .semibold : .regular))
                 .lineLimit(1)
             Spacer(minLength: 4)
-            trailingBadge(for: page, isSelected: isSelected)
+            trailingBadge(for: page)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -195,64 +195,36 @@ struct AppShell: View {
     }
 
     @ViewBuilder
-    private func trailingBadge(for page: AppPage, isSelected: Bool) -> some View {
+    private func trailingBadge(for page: AppPage) -> some View {
         switch page {
         case .junk:
             if model.isScanning {
-                SidebarLivePill(text: "扫描中", color: Theme.accent, isSelected: isSelected)
+                SidebarLivePill(text: "扫描中", color: Theme.accent)
             } else if model.totalFoundBytes > 0 {
-                sidebarCountPill(
-                    text: ByteFormat.compact(model.totalFoundBytes),
-                    tint: Theme.junk,
-                    isSelected: isSelected
-                )
+                SidebarCountPill(text: ByteFormat.compact(model.totalFoundBytes), tint: Theme.junk)
             } else if model.selectableCount > 0 {
-                sidebarCountPill(
-                    text: "\(model.selectableCount) 项",
-                    tint: Theme.junk,
-                    isSelected: isSelected
-                )
+                SidebarCountPill(text: "\(model.selectableCount) 项", tint: Theme.junk)
+            } else if !model.findings.isEmpty {
+                SidebarCountPill(text: "\(model.findings.count) 锁定", tint: .secondary)
             }
         case .record:
             if recorder.state.isRecording {
-                SidebarLivePill(text: "REC", color: Theme.liveRed, isSelected: isSelected)
+                SidebarLivePill(text: "REC", color: Theme.liveRed)
             } else if live.isBroadcasting {
-                SidebarLivePill(text: "LIVE", color: .indigo, isSelected: isSelected)
+                SidebarLivePill(text: "LIVE", color: .indigo)
             }
         case .annotate:
             if pen.isActive {
-                SidebarLivePill(text: "绘制中", color: .orange, isSelected: isSelected)
+                SidebarLivePill(text: "绘制中", color: .orange)
             }
         case .whiteboard:
             let count = environment.whiteboard.boards.count
             if count > 1 {
-                Text("\(count)")
-                    .font(.caption2.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(isSelected ? Color.white : .secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        isSelected ? Color.white.opacity(0.22) : Color.secondary.opacity(0.14),
-                        in: Capsule()
-                    )
+                SidebarCountPill(text: "\(count)", tint: .secondary, weight: .medium)
             }
         default:
             EmptyView()
         }
-    }
-
-    private func sidebarCountPill(text: String, tint: Color, isSelected: Bool) -> some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .monospacedDigit()
-            .foregroundStyle(isSelected ? Color.white : tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                isSelected ? Color.white.opacity(0.22) : tint.opacity(0.14),
-                in: Capsule()
-            )
     }
 
     // MARK: - Detail
@@ -260,26 +232,34 @@ struct AppShell: View {
     private var detail: some View {
         page
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) { toastOverlay }
             // Only where the permission changes what the page can see. The
             // junk page carries an inspector and places the banner in its own
             // content column — see `permissionBannerInset`.
             .permissionBannerInset(
                 isEnabled: environment.page.needsFullDiskAccess && environment.page != .junk
             )
-            .overlay(alignment: .top) {
-                if let toast = environment.toast {
-                    ToastPill(message: toast)
-                        .id(toast.id)
-                        .padding(.top, 12)
-                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-                        .allowsHitTesting(false)
-                }
-            }
-            .animation(
-                reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86),
-                value: environment.toast?.id
-            )
             .navigationTitle(environment.page.title)
+    }
+
+    private var toastOverlay: some View {
+        let topOffset: CGFloat = (environment.page == .junk && environment.permissions.fullDiskAccess != .granted)
+            ? 62
+            : 12
+        return ZStack(alignment: .top) {
+            if let toast = environment.toast {
+                ToastPill(message: toast)
+                    .id(toast.id)
+                    .padding(.top, topOffset)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+        .allowsHitTesting(false)
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86),
+            value: environment.toast?.id
+        )
     }
 
     @ViewBuilder
@@ -345,6 +325,10 @@ private struct SidebarIcon: View {
     let tint: Color
     let isSelected: Bool
 
+    @Environment(\.backgroundProminence) private var backgroundProminence
+
+    private var isProminent: Bool { backgroundProminence == .increased }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         Image(systemName: systemImage)
@@ -366,7 +350,9 @@ private struct SidebarIcon: View {
             }
             .overlay(
                 shape.strokeBorder(
-                    isSelected ? Color.white.opacity(0.38) : tint.opacity(0.20),
+                    isSelected
+                        ? (isProminent ? Color.white.opacity(0.38) : tint.opacity(0.24))
+                        : tint.opacity(0.20),
                     lineWidth: isSelected ? 0.8 : 0.6
                 )
             )
@@ -374,13 +360,39 @@ private struct SidebarIcon: View {
     }
 }
 
+private struct SidebarCountPill: View {
+    let text: String
+    let tint: Color
+    var weight: Font.Weight = .semibold
+
+    @Environment(\.backgroundProminence) private var backgroundProminence
+
+    private var isProminent: Bool { backgroundProminence == .increased }
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(weight))
+            .monospacedDigit()
+            .foregroundStyle(isProminent ? Color.white : tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                isProminent ? Color.white.opacity(0.22) : tint.opacity(0.14),
+                in: Capsule()
+            )
+    }
+}
+
 private struct SidebarLivePill: View {
     let text: String
     let color: Color
-    var isSelected: Bool = false
+
+    @Environment(\.backgroundProminence) private var backgroundProminence
+
+    private var isProminent: Bool { backgroundProminence == .increased }
 
     var body: some View {
-        let foreground: Color = isSelected ? .white : color
+        let foreground: Color = isProminent ? .white : color
         HStack(spacing: 3) {
             PulsingStatusDot(color: foreground, size: 5)
             Text(text)
@@ -391,7 +403,7 @@ private struct SidebarLivePill: View {
         .padding(.leading, 3)
         .padding(.trailing, 6)
         .padding(.vertical, 2)
-        .background(isSelected ? Color.white.opacity(0.22) : color.opacity(0.14), in: Capsule())
+        .background(isProminent ? Color.white.opacity(0.22) : color.opacity(0.14), in: Capsule())
     }
 }
 

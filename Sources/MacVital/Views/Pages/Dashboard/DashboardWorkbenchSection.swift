@@ -62,10 +62,10 @@ struct DashboardWorkbenchSection: View {
 
                 WorkbenchCard(
                     title: AppPage.screenshot.title,
-                    subtitle: AppPage.screenshot.tagline,
+                    subtitle: shots.latest != nil ? "已有最新截图，点击查看或标注" : AppPage.screenshot.tagline,
                     symbol: AppPage.screenshot.symbolName,
                     tint: AppPage.screenshot.accentColor,
-                    badge: shots.latest != nil ? "有新图" : nil,
+                    badge: nil,
                     isLive: shots.isCapturing,
                     action: { environment.page = .screenshot },
                     quickActionTitle: "选区",
@@ -86,10 +86,10 @@ struct DashboardWorkbenchSection: View {
 
                 WorkbenchCard(
                     title: AppPage.annotate.title,
-                    subtitle: AppPage.annotate.tagline,
+                    subtitle: pen.isActive ? "屏幕画笔绘制中，点击管理" : AppPage.annotate.tagline,
                     symbol: AppPage.annotate.symbolName,
                     tint: AppPage.annotate.accentColor,
-                    badge: pen.isActive ? "绘制中" : nil,
+                    badge: nil,
                     isLive: pen.isActive,
                     action: { environment.page = .annotate },
                     quickActionTitle: pen.isActive ? "退出" : "开启",
@@ -123,6 +123,8 @@ struct DashboardWorkbenchSection: View {
 
 /// Uses a ZStack with sibling buttons so the whole card is keyboard/VoiceOver
 /// accessible without nesting a quick-action Button inside another Button.
+/// Hover lift and press scaling live on the outer ZStack so the quick-action
+/// pill stays visually coupled with the card surface.
 private struct WorkbenchCard: View {
     let title: String
     let subtitle: String
@@ -135,6 +137,9 @@ private struct WorkbenchCard: View {
     var quickActionSymbol: String? = nil
     var quickAction: (() -> Void)? = nil
     var quickActionDisabled: Bool = false
+
+    @State private var isCardPressed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -184,11 +189,9 @@ private struct WorkbenchCard: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .glassPanel(cornerRadius: 14, tinted: isLive ? tint : nil)
-                .hoverLift(cornerRadius: 14, tint: tint)
                 .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-            .buttonStyle(PressScaleButtonStyle())
+            .buttonStyle(PressTrackingButtonStyle(isPressed: $isCardPressed))
 
             if let quickActionTitle, let quickAction {
                 Button(action: quickAction) {
@@ -201,6 +204,14 @@ private struct WorkbenchCard: View {
                 .padding(14)
             }
         }
+        .glassPanel(cornerRadius: 14, tinted: isLive ? tint : nil)
+        .hoverLift(cornerRadius: 14, tint: tint)
+        .scaleEffect(isCardPressed && !reduceMotion ? 0.975 : 1)
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.72),
+            value: isCardPressed
+        )
+        .onDisappear { isCardPressed = false }
     }
 
     private func quickActionPillLabel(title: String) -> some View {
@@ -222,5 +233,16 @@ private struct WorkbenchCard: View {
                 lineWidth: 0.6
             )
         )
+    }
+}
+
+private struct PressTrackingButtonStyle: ButtonStyle {
+    @Binding var isPressed: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: configuration.isPressed) { _, pressed in
+                isPressed = pressed
+            }
     }
 }

@@ -39,7 +39,7 @@ struct AppCommands: Commands {
 
             Divider()
 
-            Button("隔离区…") { environment.showQuarantine = true }
+            Button("隔离区…") { environment.openQuarantine(tab: .items) }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
         }
     }

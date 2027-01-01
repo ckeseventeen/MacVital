@@ -25,71 +25,100 @@ struct JunkCleanerPage: View {
     /// already carries what most rows need in its 说明 column and tooltips.
     @SceneStorage("junk.showInspector") private var showInspector = false
 
+    private struct SelectionSummary {
+        let visibleCount: Int
+        let visibleBytes: Int64
+        let hiddenCount: Int
+        let hiddenBytes: Int64
+        let totalCount: Int
+        let totalBytes: Int64
+        let totalPrivilegedCount: Int
+        let visiblePrivilegedCount: Int
+    }
+
     var body: some View {
-        content
-            .permissionBannerInset()
-            .navigationSubtitle(subtitle)
-            .toolbar { toolbar }
-            .searchable(text: $searchText, placement: .toolbar, prompt: "搜索名称、类别或路径")
-            .inspector(isPresented: inspectorBinding) {
-                inspector
-                    .inspectorColumnWidth(min: 240, ideal: 280, max: 420)
-            }
-            .onChange(of: rowSelection) { _, ids in
-                model.selectedFindingID = ids.count == 1 ? ids.first : nil
-            }
-            .confirmationDialog(
-                "全选所有可清理项目？",
-                isPresented: $confirmingSelectAll,
-                titleVisibility: .visible
-            ) {
-                Button("全选 \(model.selectableCount) 项") { model.selectEverySelectable() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("这会同时勾选 \(explicitCategoryNames)。请确认这些文件确实可以清理；被安全规则锁定的项目不会被选中。")
-            }
-            .confirmationDialog(
-                "当前仅显示「\(model.categoryFilter?.title ?? "")」",
-                isPresented: $confirmingFilteredCleanup,
-                titleVisibility: .visible
-            ) {
-                if let activeCategory = model.categoryFilter {
-                    let stats = filteredSelectionStats(for: activeCategory)
-                    if stats.visibleCount > 0 {
-                        Button("仅移入「\(activeCategory.title)」的 \(stats.visibleCount) 项（\(ByteFormat.string(stats.visibleBytes))）") {
-                            Task { await model.performCleanup(onlyIn: activeCategory) }
-                        }
-                    }
-                    Button("移入全部已选 \(model.selection.count) 项（\(ByteFormat.string(model.selectedBytes))）") {
-                        Task { await model.performCleanup() }
-                    }
-                    Button("显示全部类别") {
-                        model.categoryFilter = nil
-                    }
+        let trimmedQuery = searchText.trimmingCharacters(in: .whitespaces)
+        let visibleRows = (model.isScanning || model.findings.isEmpty)
+            ? []
+            : computeDisplayedFindings(query: trimmedQuery)
+        let visibleIDs = Set(visibleRows.map(\.id))
+        let summary = computeSelectionSummary(visibleIDs: visibleIDs)
+        let hasActiveFilter = model.categoryFilter != nil || !trimmedQuery.isEmpty
+
+        content(
+            rows: visibleRows,
+            visibleIDs: visibleIDs,
+            summary: summary,
+            trimmedQuery: trimmedQuery,
+            hasActiveFilter: hasActiveFilter
+        )
+        .permissionBannerInset()
+        .navigationSubtitle(subtitle)
+        .toolbar { toolbar }
+        .searchable(text: $searchText, placement: .toolbar, prompt: "搜索名称、类别或路径")
+        .inspector(isPresented: inspectorBinding) {
+            inspector
+                .inspectorColumnWidth(min: 240, ideal: 280, max: 420)
+        }
+        .onChange(of: rowSelection) { _, ids in
+            model.selectedFindingID = ids.count == 1 ? ids.first : nil
+        }
+        .onChange(of: visibleIDs) { _, ids in
+            pruneRowSelection(validIDs: ids)
+        }
+        .confirmationDialog(
+            "全选所有可清理项目？",
+            isPresented: $confirmingSelectAll,
+            titleVisibility: .visible
+        ) {
+            Button("全选 \(model.selectableCount) 项") { model.selectEverySelectable() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("这会同时勾选 \(explicitCategoryNames)。请确认这些文件确实可以清理；被安全规则锁定的项目不会被选中。")
+        }
+        .confirmationDialog(
+            filteredCleanupDialogTitle(trimmedQuery: trimmedQuery),
+            isPresented: $confirmingFilteredCleanup,
+            titleVisibility: .visible
+        ) {
+            if summary.visibleCount > 0 {
+                Button("仅移入\(scopedCleanupLabel(trimmedQuery: trimmedQuery))的 \(summary.visibleCount) 项（\(ByteFormat.string(summary.visibleBytes))）") {
+                    Task { await model.performCleanup(onlyIDs: visibleIDs) }
                 }
-                Button("取消", role: .cancel) {}
-            } message: {
-                if let activeCategory = model.categoryFilter {
-                    let stats = filteredSelectionStats(for: activeCategory)
-                    Text("除了本类的 \(stats.visibleCount) 项外，还有 \(stats.hiddenCount) 项未显示的其他类别处于勾选状态。为避免误清理隐藏项目，请选择本次要移入隔离区的范围。")
-                }
             }
+            Button("移入全部已选 \(summary.totalCount) 项（\(ByteFormat.string(summary.totalBytes))）") {
+                Task { await model.performCleanup() }
+            }
+            Button("显示全部项目") {
+                model.categoryFilter = nil
+                searchText = ""
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(filteredCleanupDialogMessage(summary: summary))
+        }
     }
 
     // MARK: - Content
 
     @ViewBuilder
-    private var content: some View {
+    private func content(
+        rows: [Finding],
+        visibleIDs: Set<Finding.ID>,
+        summary: SelectionSummary,
+        trimmedQuery: String,
+        hasActiveFilter: Bool
+    ) -> some View {
         if model.isScanning {
             scanningState
         } else if model.findings.isEmpty {
-            if let summary = model.lastSummary {
+            if let cleanupSummary = model.lastSummary {
                 // Everything on the list went. The result and the way back
                 // stay on screen instead of an empty "nothing found".
                 ContentUnavailableView {
-                    Label("已移入隔离区 \(ByteFormat.string(summary.quarantinedBytes))", systemImage: "checkmark.circle")
+                    Label("已移入隔离区 \(ByteFormat.string(cleanupSummary.quarantinedBytes))", systemImage: "checkmark.circle")
                 } description: {
-                    Text("\(summary.removedCount) 项，\(environment.settings.retentionDays) 天后自动删除，届时才真正释放空间。")
+                    Text("\(cleanupSummary.removedCount) 项，\(environment.settings.retentionDays) 天后自动删除，届时才真正释放空间。")
                 } actions: {
                     undoButton
                     Button("重新扫描") { Task { await model.startScan() } }
@@ -134,9 +163,24 @@ struct JunkCleanerPage: View {
                 }
                 categoryFilterStrip
                 Divider()
-                if displayedFindings.isEmpty {
-                    if let activeFilter = model.categoryFilter,
-                       searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                if rows.isEmpty {
+                    if let activeFilter = model.categoryFilter, !trimmedQuery.isEmpty {
+                        ContentUnavailableView {
+                            Label("「\(activeFilter.title)」下未找到「\(trimmedQuery)」", systemImage: "magnifyingglass")
+                        } description: {
+                            Text("当前类别筛选下没有匹配项目，可以切换到全部类别或清空搜索条件。")
+                        } actions: {
+                            Button("在全部类别中搜索") {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    model.categoryFilter = nil
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("清空搜索") {
+                                searchText = ""
+                            }
+                        }
+                    } else if let activeFilter = model.categoryFilter, trimmedQuery.isEmpty {
                         ContentUnavailableView {
                             Label("「\(activeFilter.title)」下暂无项目", systemImage: activeFilter.symbolName)
                         } description: {
@@ -154,13 +198,20 @@ struct JunkCleanerPage: View {
                     }
                 } else {
                     FindingsTable(
-                        findings: displayedFindings,
+                        findings: rows,
                         sortOrder: $sortOrder,
                         rowSelection: $rowSelection
                     )
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { actionBar }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                actionBar(
+                    visibleIDs: visibleIDs,
+                    summary: summary,
+                    trimmedQuery: trimmedQuery,
+                    hasActiveFilter: hasActiveFilter
+                )
+            }
         }
     }
 
@@ -283,8 +334,7 @@ struct JunkCleanerPage: View {
 
     /// Category filter, then search, then the table's sort order — so sorting
     /// never has to look at rows that will not be shown.
-    private var displayedFindings: [Finding] {
-        let query = searchText.trimmingCharacters(in: .whitespaces)
+    private func computeDisplayedFindings(query: String) -> [Finding] {
         let byCategory = model.categoryFilter.map { category in
             model.findings.filter { $0.item.category == category }
         } ?? model.findings
@@ -296,6 +346,80 @@ struct JunkCleanerPage: View {
                 || (finding.assessment?.attribution?.localizedStandardContains(query) ?? false)
         }
         return visible.sorted(using: sortOrder)
+    }
+
+    private func computeSelectionSummary(visibleIDs: Set<Finding.ID>) -> SelectionSummary {
+        var visibleCount = 0
+        var visibleBytes: Int64 = 0
+        var hiddenCount = 0
+        var hiddenBytes: Int64 = 0
+        var totalPrivilegedCount = 0
+        var visiblePrivilegedCount = 0
+
+        for finding in model.findings where model.selection.contains(finding.id) {
+            let isPrivileged = finding.decision.admission == .allowWithPrivilege
+            if isPrivileged {
+                totalPrivilegedCount += 1
+            }
+            if visibleIDs.contains(finding.id) {
+                visibleCount += 1
+                visibleBytes += finding.item.sizeBytes
+                if isPrivileged {
+                    visiblePrivilegedCount += 1
+                }
+            } else {
+                hiddenCount += 1
+                hiddenBytes += finding.item.sizeBytes
+            }
+        }
+
+        return SelectionSummary(
+            visibleCount: visibleCount,
+            visibleBytes: visibleBytes,
+            hiddenCount: hiddenCount,
+            hiddenBytes: hiddenBytes,
+            totalCount: visibleCount + hiddenCount,
+            totalBytes: visibleBytes + hiddenBytes,
+            totalPrivilegedCount: totalPrivilegedCount,
+            visiblePrivilegedCount: visiblePrivilegedCount
+        )
+    }
+
+    private func pruneRowSelection(validIDs: Set<Finding.ID>) {
+        let pruned = rowSelection.intersection(validIDs)
+        if pruned != rowSelection {
+            rowSelection = pruned
+        }
+        if let selectedID = model.selectedFindingID, !validIDs.contains(selectedID) {
+            model.selectedFindingID = pruned.count == 1 ? pruned.first : nil
+        }
+    }
+
+    private func filteredCleanupDialogTitle(trimmedQuery: String) -> String {
+        if let category = model.categoryFilter, !trimmedQuery.isEmpty {
+            return "当前已筛选「\(category.title)」并搜索「\(trimmedQuery)」"
+        }
+        if let category = model.categoryFilter {
+            return "当前仅显示「\(category.title)」"
+        }
+        return "当前正在搜索「\(trimmedQuery)」"
+    }
+
+    private func scopedCleanupLabel(trimmedQuery: String) -> String {
+        if model.categoryFilter != nil && !trimmedQuery.isEmpty {
+            return "当前筛选"
+        }
+        if let category = model.categoryFilter {
+            return "「\(category.title)」"
+        }
+        return "当前搜索结果"
+    }
+
+    private func filteredCleanupDialogMessage(summary: SelectionSummary) -> String {
+        if summary.visibleCount > 0 {
+            return "除了当前显示的 \(summary.visibleCount) 项外，还有 \(summary.hiddenCount) 项未显示的已勾选项目（\(ByteFormat.string(summary.hiddenBytes))）。为避免误清理隐藏项目，请选择本次要移入隔离区的范围。"
+        }
+        return "当前筛选视图下未勾选任何项目，但未显示的其他项目中仍有 \(summary.hiddenCount) 项处于勾选状态（\(ByteFormat.string(summary.hiddenBytes))）。为避免误清理，请确认范围或显示全部项目。"
     }
 
     // MARK: - Inspector
@@ -407,10 +531,14 @@ struct JunkCleanerPage: View {
 
     /// The summary sits next to the action it summarises, at the bottom edge,
     /// like Photos' import bar — and after a cleanup, the result and its undo
-    /// take the same place until something is ticked again.
-    private var actionBar: some View {
-        let filteredStats = model.categoryFilter.map { filteredSelectionStats(for: $0) }
-        let hasHiddenSelection = (filteredStats?.hiddenCount ?? 0) > 0
+    /// take the same place until dismissed or the selection changes.
+    private func actionBar(
+        visibleIDs: Set<Finding.ID>,
+        summary: SelectionSummary,
+        trimmedQuery: String,
+        hasActiveFilter: Bool
+    ) -> some View {
+        let hasHiddenSelection = hasActiveFilter && summary.hiddenCount > 0
 
         return HStack(spacing: 14) {
             if model.isCleaning {
@@ -422,20 +550,20 @@ struct JunkCleanerPage: View {
                 Text("正在移入隔离区 \(model.cleanupProgress.done)/\(model.cleanupProgress.total)")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-            } else if model.selection.isEmpty, let summary = model.lastSummary {
-                cleanupResult(summary)
+            } else if let cleanupSummary = model.lastSummary {
+                cleanupResult(cleanupSummary)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
-                    if let filteredStats, hasHiddenSelection {
-                        Text("本类已选 \(filteredStats.visibleCount) 项（\(ByteFormat.string(filteredStats.visibleBytes))）")
+                    if hasHiddenSelection {
+                        Text("当前视图已选 \(summary.visibleCount) 项（\(ByteFormat.string(summary.visibleBytes))）")
                             .font(.headline)
                             .monospacedDigit()
                     } else {
-                        Text("已选 \(ByteFormat.string(model.selectedBytes))")
+                        Text("已选 \(ByteFormat.string(summary.totalBytes))")
                             .font(.headline)
                             .monospacedDigit()
                     }
-                    Text(selectionCaption(filteredStats: filteredStats))
+                    Text(selectionCaption(summary: summary, hasHiddenSelection: hasHiddenSelection))
                         .font(.caption)
                         .foregroundStyle(hasHiddenSelection ? Theme.junk : .secondary)
                 }
@@ -443,7 +571,12 @@ struct JunkCleanerPage: View {
 
             Spacer()
 
-            selectionMenu
+            selectionMenu(
+                visibleIDs: visibleIDs,
+                summary: summary,
+                trimmedQuery: trimmedQuery,
+                hasActiveFilter: hasActiveFilter
+            )
 
             Button("移入隔离区") {
                 if hasHiddenSelection {
@@ -471,18 +604,35 @@ struct JunkCleanerPage: View {
     }
 
     private func cleanupResult(_ summary: ScanViewModel.CleanupSummary) -> some View {
-        HStack(spacing: 12) {
+        let allSkipped = summary.removedCount == 0 && !summary.skipped.isEmpty
+        return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
-                Label("已移入隔离区 \(ByteFormat.string(summary.quarantinedBytes))", systemImage: "checkmark.circle.fill")
-                    .font(.headline)
-                    .monospacedDigit()
-                    .labelStyle(.titleAndIcon)
-                    .foregroundStyle(Theme.success)
-                Text("\(summary.removedCount) 项 · \(environment.settings.retentionDays) 天后自动删除，届时才释放空间")
+                if allSkipped {
+                    Label("未能移入隔离区（\(summary.skipped.count) 项被跳过）", systemImage: "exclamationmark.triangle.fill")
+                        .font(.headline)
+                        .monospacedDigit()
+                        .labelStyle(.titleAndIcon)
+                        .foregroundStyle(Theme.junk)
+                    Text("项目因受保护、占用或缺少权限被跳过")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label("已移入隔离区 \(ByteFormat.string(summary.quarantinedBytes))", systemImage: "checkmark.circle.fill")
+                        .font(.headline)
+                        .monospacedDigit()
+                        .labelStyle(.titleAndIcon)
+                        .foregroundStyle(Theme.success)
+                    Text(
+                        "\(summary.removedCount) 项 · \(environment.settings.retentionDays) 天后自动删除，届时才释放空间"
+                            + (model.selection.isEmpty ? "" : " · 另有 \(model.selection.count) 项已选")
+                    )
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                }
             }
-            undoButton
+            if !allSkipped {
+                undoButton
+            }
             if !summary.skipped.isEmpty {
                 Button("\(summary.skipped.count) 项被跳过") { showingSkipped = true }
                     .buttonStyle(.link)
@@ -502,6 +652,10 @@ struct JunkCleanerPage: View {
                         .frame(maxHeight: 320)
                     }
             }
+            if allSkipped || !model.selection.isEmpty {
+                Button("关闭") { model.dismissLastSummary() }
+                    .buttonStyle(.link)
+            }
         }
     }
 
@@ -519,68 +673,71 @@ struct JunkCleanerPage: View {
     /// What pressing the button will do, including hidden filtered selections
     /// and rows needing the privileged helper when it is not installed.
     private func selectionCaption(
-        filteredStats: (visibleCount: Int, visibleBytes: Int64, hiddenCount: Int)?
+        summary: SelectionSummary,
+        hasHiddenSelection: Bool
     ) -> String {
-        if let filteredStats, filteredStats.hiddenCount > 0 {
-            return "其他类别另有 \(filteredStats.hiddenCount) 项已选 · 点击将先确认范围"
+        if hasHiddenSelection {
+            return "当前视图外另有 \(summary.hiddenCount) 项已选（\(ByteFormat.string(summary.hiddenBytes))）· 点击将先确认范围"
         }
-        let privileged = model.findings.filter {
-            model.selection.contains($0.id) && $0.decision.admission == .allowWithPrivilege
-        }.count
-        if privileged > 0, environment.helperStatus != .enabled {
-            return "\(model.selection.count) 项 · 其中 \(privileged) 项需要特权助手，当前会跳过"
+        if summary.totalPrivilegedCount > 0, environment.helperStatus != .enabled {
+            return "\(summary.totalCount) 项 · 其中 \(summary.totalPrivilegedCount) 项需要特权助手，当前会跳过"
         }
-        return "\(model.selection.count) 项 · 移入隔离区后 \(environment.settings.retentionDays) 天释放空间"
+        return "\(summary.totalCount) 项 · 移入隔离区后 \(environment.settings.retentionDays) 天释放空间"
     }
 
-    private func filteredSelectionStats(
-        for category: ScanCategory
-    ) -> (visibleCount: Int, visibleBytes: Int64, hiddenCount: Int) {
-        var visibleCount = 0
-        var visibleBytes: Int64 = 0
-        var hiddenCount = 0
-        for finding in model.findings where model.selection.contains(finding.id) {
-            if finding.item.category == category {
-                visibleCount += 1
-                visibleBytes += finding.item.sizeBytes
-            } else {
-                hiddenCount += 1
-            }
-        }
-        return (visibleCount, visibleBytes, hiddenCount)
-    }
-
-    private var selectionMenu: some View {
+    private func selectionMenu(
+        visibleIDs: Set<Finding.ID>,
+        summary: SelectionSummary,
+        trimmedQuery: String,
+        hasActiveFilter: Bool
+    ) -> some View {
         Menu("选择") {
             if let activeCategory = model.categoryFilter {
-                let stats = filteredSelectionStats(for: activeCategory)
+                let categoryHasSelection = trimmedQuery.isEmpty
+                    ? summary.visibleCount > 0
+                    : (!model.selection.isEmpty && model.findings.contains {
+                        $0.item.category == activeCategory && model.selection.contains($0.id)
+                    })
                 Button("全选「\(activeCategory.title)」") {
                     model.selectCategory(activeCategory)
                 }
+                .disabled(model.count(in: activeCategory) == 0)
                 Button("取消勾选「\(activeCategory.title)」") {
                     model.deselectCategory(activeCategory)
                 }
-                .disabled(stats.visibleCount == 0)
-                if stats.hiddenCount > 0 {
+                .disabled(!categoryHasSelection)
+                if trimmedQuery.isEmpty && summary.hiddenCount > 0 {
                     Button("仅保留本类勾选") {
                         model.keepOnlySelection(in: activeCategory)
                     }
                 }
                 Divider()
             }
-            Button(model.categoryFilter == nil ? "全选" : "全局全选") {
+            if !trimmedQuery.isEmpty {
+                Button("取消勾选当前显示") {
+                    model.deselect(ids: visibleIDs)
+                }
+                .disabled(summary.visibleCount == 0)
+                if summary.hiddenCount > 0 {
+                    Button("仅保留当前显示勾选") {
+                        model.keepOnlySelection(in: visibleIDs)
+                    }
+                }
+                Divider()
+            }
+            Button(hasActiveFilter ? "全局全选" : "全选") {
                 if model.categoriesNeedingExplicitSelection.isEmpty {
                     model.selectAll()
                 } else {
                     confirmingSelectAll = true
                 }
             }
-            Button(model.categoryFilter == nil ? "全不选" : "全局全不选") {
+            Button(hasActiveFilter ? "全局全不选" : "全不选") {
                 model.deselectAll()
             }
             .disabled(model.selection.isEmpty)
             Divider()
-            Button(model.categoryFilter == nil ? "恢复推荐选择" : "恢复全局推荐") {
+            Button(hasActiveFilter ? "恢复全局推荐" : "恢复推荐选择") {
                 model.resetToRecommended()
             }
         }

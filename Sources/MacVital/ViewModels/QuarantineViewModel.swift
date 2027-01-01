@@ -41,7 +41,7 @@ final class QuarantineViewModel {
         records = await environment.quarantine.allRecords()
         orphans = await environment.quarantine.orphanedContainers()
         historyEntries = await environment.history.allEntries()
-        await environment.refreshQuarantine()
+        await environment.refreshQuarantine(recentHistoryEntries: historyEntries)
         environment.refreshDiskSpace()
     }
 
@@ -152,7 +152,7 @@ final class QuarantineViewModel {
                 )]
             ))
             historyEntries = await environment.history.allEntries()
-            await environment.refreshRecentHistory()
+            environment.updateRecentHistory(from: historyEntries)
             errorMessage = error.localizedDescription
         }
     }
@@ -190,7 +190,7 @@ final class QuarantineViewModel {
                 )]
             ))
             historyEntries = await environment.history.allEntries()
-            await environment.refreshRecentHistory()
+            environment.updateRecentHistory(from: historyEntries)
             errorMessage = error.localizedDescription
         }
     }

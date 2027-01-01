@@ -10,12 +10,15 @@ enum StorageBarLayout {
         minWidth: CGFloat
     ) -> [CGFloat] {
         guard !values.isEmpty else { return [] }
-        let gaps = CGFloat(max(values.count - 1, 0)) * spacing
+        let safeSpacing = max(spacing, 0)
+        let safeMinWidth = max(minWidth, 0)
+        let gaps = CGFloat(max(values.count - 1, 0)) * safeSpacing
         let usable = max(totalWidth - gaps, 0)
         guard usable > 0 else { return Array(repeating: 0, count: values.count) }
 
-        let safeDenom = CGFloat(max(denominator, 1))
-        let floorWidth = min(minWidth, usable / CGFloat(values.count))
+        let positiveSum = values.reduce(0.0) { $0 + Double(max($1, 0)) }
+        let safeDenom = CGFloat(max(Double(denominator), positiveSum, 1))
+        let floorWidth = min(safeMinWidth, usable / CGFloat(values.count))
         var result = values.map { max(usable * CGFloat(max($0, 0)) / safeDenom, 0) }
 
         var deficit: CGFloat = 0

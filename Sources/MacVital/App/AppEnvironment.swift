@@ -224,11 +224,15 @@ final class AppEnvironment {
         diskSpace = DiskSpace.current()
     }
 
-    func refreshQuarantine() async {
+    func refreshQuarantine(recentHistoryEntries: [OperationHistoryEntry]? = nil) async {
         quarantineHealth = await quarantine.health()
         quarantineRecords = await quarantine.allRecords()
         quarantineBytes = await quarantine.totalBytes()
-        await refreshRecentHistory()
+        if let recentHistoryEntries {
+            updateRecentHistory(from: recentHistoryEntries)
+        } else {
+            await refreshRecentHistory()
+        }
     }
 
     func openQuarantine(tab: QuarantineView.Tab = .items) {
@@ -236,9 +240,13 @@ final class AppEnvironment {
         showQuarantine = true
     }
 
+    func updateRecentHistory(from entries: [OperationHistoryEntry], limit: Int = 4) {
+        recentHistory = Array(entries.prefix(max(0, limit)))
+    }
+
     func refreshRecentHistory(limit: Int = 4) async {
         let entries = await history.allEntries()
-        recentHistory = Array(entries.prefix(max(0, limit)))
+        updateRecentHistory(from: entries, limit: limit)
     }
 
     func showToast(
@@ -292,6 +300,11 @@ final class AppEnvironment {
 
     func refreshHelperStatus() {
         helperErrorMessage = nil
+        helperStatus = helper.status()
+    }
+
+    /// Updates helper status on app activation without wiping a visible error message.
+    func syncHelperStatus() {
         helperStatus = helper.status()
     }
 }

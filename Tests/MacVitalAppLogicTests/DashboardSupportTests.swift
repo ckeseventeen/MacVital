@@ -48,6 +48,20 @@ final class DashboardSupportTests: XCTestCase {
         )
     }
 
+    func testStorageBarLayoutClampsInvalidDenominatorAndNegativeParams() {
+        let widths = StorageBarLayout.widths(
+            values: [60, 60],
+            denominator: 10,
+            totalWidth: 120,
+            spacing: -5,
+            minWidth: -2
+        )
+        XCTAssertEqual(widths.count, 2)
+        XCTAssertEqual(widths[0], 60, accuracy: 0.01)
+        XCTAssertEqual(widths[1], 60, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(widths.reduce(0, +), 120.01)
+    }
+
     func testDiskSpaceSnapshotClampsUsedFractionAndBreakdown() {
         let zeroTotal = DiskSpace.Snapshot(total: 0, free: 0)
         XCTAssertEqual(zeroTotal.used, 0)
@@ -78,7 +92,12 @@ final class DashboardSupportTests: XCTestCase {
     @MainActor
     func testNetworkSpeedMonitorConsumerRefCountingAndHistoryLimit() {
         var currentSample: NetworkByteCounters? = NetworkByteCounters(bytesIn: 0, bytesOut: 0)
-        let monitor = NetworkSpeedMonitor { currentSample }
+        let baseTime: CFAbsoluteTime = 1_000
+        let monitor = NetworkSpeedMonitor(
+            sampleProvider: { currentSample },
+            nowProvider: { baseTime },
+            schedulesTimer: false
+        )
         var callbackCount = 0
         var lastCallback: (download: Double, upload: Double)?
         monitor.onSample = { down, up in
@@ -86,7 +105,6 @@ final class DashboardSupportTests: XCTestCase {
             lastCallback = (down, up)
         }
 
-        let baseTime = CFAbsoluteTimeGetCurrent()
         monitor.acquire(consumer: .dashboard)
         XCTAssertTrue(monitor.isRunning)
 
@@ -122,6 +140,11 @@ final class DashboardSupportTests: XCTestCase {
         XCTAssertEqual(callbackCount, previousCount)
         XCTAssertEqual(monitor.downloadHistory.count, monitor.historyLimit)
 
+        // Non-monotonic timestamp skips sampling without corrupting state.
+        currentSample = NetworkByteCounters(bytesIn: bytesIn + 5_000, bytesOut: bytesOut + 1_000)
+        monitor.step(at: baseTime + Double(totalSteps))
+        XCTAssertEqual(callbackCount, previousCount)
+
         // Releasing one consumer keeps polling alive while others remain.
         monitor.release(consumer: .dashboard)
         XCTAssertTrue(monitor.isRunning)
@@ -130,12 +153,48 @@ final class DashboardSupportTests: XCTestCase {
         monitor.stop()
         XCTAssertTrue(monitor.isRunning)
 
-        // Final release stops the timer and clears telemetry state.
+        // Final release stops polling and clears telemetry state.
         monitor.release(consumer: .menuBar)
         XCTAssertFalse(monitor.isRunning)
         XCTAssertEqual(monitor.downloadRate, 0)
         XCTAssertEqual(monitor.uploadRate, 0)
         XCTAssertTrue(monitor.downloadHistory.isEmpty)
         XCTAssertTrue(monitor.uploadHistory.isEmpty)
+    }
+
+    @MainActor
+    func testNetworkSpeedMonitorHandlesCounterResetGracefully() {
+        var currentSample: NetworkByteCounters? = NetworkByteCounters(bytesIn: 50_000, bytesOut: 20_000)
+        let baseTime: CFAbsoluteTime = 2_000
+        let monitor = NetworkSpeedMonitor(
+            sampleProvider: { currentSample },
+            nowProvider: { baseTime },
+            schedulesTimer: false
+        )
+
+        monitor.acquire(consumer: .dashboard)
+        currentSample = NetworkByteCounters(bytesIn: 60_000, bytesOut: 24_000)
+        monitor.step(at: baseTime + 1)
+        let priorDown = monitor.downloadRate
+        let priorUp = monitor.uploadRate
+        XCTAssertGreaterThan(priorDown, 0)
+        XCTAssertGreaterThan(priorUp, 0)
+
+        // Interface reset drops counters below baseline: delta clamps to 0 so rate decays downward.
+        currentSample = NetworkByteCounters(bytesIn: 100, bytesOut: 50)
+        monitor.step(at: baseTime + 2)
+        XCTAssertGreaterThanOrEqual(monitor.downloadRate, 0)
+        XCTAssertGreaterThanOrEqual(monitor.uploadRate, 0)
+        XCTAssertLessThan(monitor.downloadRate, priorDown)
+        XCTAssertLessThan(monitor.uploadRate, priorUp)
+    }
+
+    func testSpeedFormatRanges() {
+        XCTAssertEqual(SpeedFormat.string(-42), "0 B/s")
+        XCTAssertEqual(SpeedFormat.string(512), "512 B/s")
+        XCTAssertEqual(SpeedFormat.string(1_500), "2 KB/s")
+        XCTAssertEqual(SpeedFormat.string(2_500_000), "2.5 MB/s")
+        XCTAssertEqual(SpeedFormat.string(25_000_000), "25 MB/s")
+        XCTAssertEqual(SpeedFormat.string(2_400_000_000), "2.4 GB/s")
     }
 }

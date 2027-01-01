@@ -30,6 +30,8 @@ struct MacVitalApp: App {
                     for: NSApplication.didBecomeActiveNotification
                 )) { _ in
                     environment.permissions.refresh()
+                    environment.syncHelperStatus()
+                    environment.refreshDiskSpace()
                 }
         }
         .defaultSize(width: 1180, height: 760)

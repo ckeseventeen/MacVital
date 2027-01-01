@@ -12,6 +12,7 @@ struct DashboardPage: View {
 
     @State private var highlightedCategory: ScanCategory?
     @State private var isVisible = false
+    @State private var isWindowMiniaturized = false
 
     var body: some View {
         ScrollView {
@@ -37,32 +38,13 @@ struct DashboardPage: View {
                     }
                 )
 
-                ViewThatFits(in: .horizontal) {
-                    Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 14) {
-                        GridRow {
-                            DashboardNetworkCard(
-                                monitor: environment.networkSpeeds,
-                                showInMenuBar: environment.settings.showMenuBarSpeed,
-                                onToggleMenuBar: toggleMenuBarSpeed
-                            )
-                            .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-                            DashboardSafetyCard(environment: environment)
-                                .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        }
-                    }
-
-                    VStack(spacing: 14) {
-                        DashboardNetworkCard(
-                            monitor: environment.networkSpeeds,
-                            showInMenuBar: environment.settings.showMenuBarSpeed,
-                            onToggleMenuBar: toggleMenuBarSpeed
-                        )
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-
-                        DashboardSafetyCard(environment: environment)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                    }
+                AdaptiveTwoColumnLayout(minColumnWidth: 320, spacing: 14) {
+                    DashboardNetworkCard(
+                        monitor: environment.networkSpeeds,
+                        showInMenuBar: environment.settings.showMenuBarSpeed,
+                        onToggleMenuBar: toggleMenuBarSpeed
+                    )
+                    DashboardSafetyCard(environment: environment)
                 }
 
                 DashboardWorkbenchSection(
@@ -95,9 +77,8 @@ struct DashboardPage: View {
         .onAppear {
             isVisible = true
             let app: NSApplication? = NSApp
-            if app?.isHidden != true {
-                environment.networkSpeeds.acquire(consumer: .dashboard)
-            }
+            isWindowMiniaturized = app?.windows.first(where: { $0.canBecomeMain })?.isMiniaturized ?? false
+            syncDashboardSpeedConsumer()
         }
         .onDisappear {
             isVisible = false
@@ -107,9 +88,17 @@ struct DashboardPage: View {
             environment.networkSpeeds.release(consumer: .dashboard)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didUnhideNotification)) { _ in
-            if isVisible {
-                environment.networkSpeeds.acquire(consumer: .dashboard)
-            }
+            syncDashboardSpeedConsumer()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { notification in
+            guard (notification.object as? NSWindow)?.canBecomeMain == true else { return }
+            isWindowMiniaturized = true
+            syncDashboardSpeedConsumer()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { notification in
+            guard (notification.object as? NSWindow)?.canBecomeMain == true else { return }
+            isWindowMiniaturized = false
+            syncDashboardSpeedConsumer()
         }
     }
 
@@ -128,10 +117,25 @@ struct DashboardPage: View {
             }
             return "\(disk.volumeName) · 可用 \(free) · 发现 \(model.selectableCount) 项可清理"
         }
+        if !model.findings.isEmpty {
+            return "\(disk.volumeName) · 可用 \(free) · 扫描到 \(model.findings.count) 项（已锁定）"
+        }
+        if model.phase == .results, !model.scanWarnings.isEmpty {
+            return "\(disk.volumeName) · 可用 \(free) · 扫描未完整完成"
+        }
         if disk.usedFraction > 0.9 {
             return "\(disk.volumeName) · 可用 \(free) · 磁盘紧张，建议立即扫描"
         }
         return "\(disk.volumeName) · 可用 \(free)"
+    }
+
+    private func syncDashboardSpeedConsumer() {
+        let app: NSApplication? = NSApp
+        if isVisible && !isWindowMiniaturized && app?.isHidden != true {
+            environment.networkSpeeds.acquire(consumer: .dashboard)
+        } else {
+            environment.networkSpeeds.release(consumer: .dashboard)
+        }
     }
 
     private func startScan() {
@@ -161,6 +165,72 @@ struct DashboardPage: View {
             let hasError = shots.errorMessage != nil
             guard hasNewCapture || hasError else { return }
             environment.page = .screenshot
+        }
+    }
+}
+
+/// Deterministic two-column equal-height layout that falls back to a single
+/// vertical stack below `minColumnWidth * 2 + spacing`, preserving child view
+/// identity regardless of dynamic text width.
+private struct AdaptiveTwoColumnLayout: Layout {
+    var minColumnWidth: CGFloat = 320
+    var spacing: CGFloat = 14
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let width = proposal.width ?? (minColumnWidth * 2 + spacing)
+
+        if subviews.count == 2, width >= minColumnWidth * 2 + spacing {
+            let columnWidth = (width - spacing) / 2
+            let first = subviews[0].sizeThatFits(ProposedViewSize(width: columnWidth, height: nil))
+            let second = subviews[1].sizeThatFits(ProposedViewSize(width: columnWidth, height: nil))
+            return CGSize(width: width, height: max(first.height, second.height))
+        }
+
+        var totalHeight: CGFloat = 0
+        for (index, subview) in subviews.enumerated() {
+            let size = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+            totalHeight += size.height
+            if index < subviews.count - 1 {
+                totalHeight += spacing
+            }
+        }
+        return CGSize(width: width, height: totalHeight)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard !subviews.isEmpty else { return }
+
+        if subviews.count == 2, bounds.width >= minColumnWidth * 2 + spacing {
+            let columnWidth = (bounds.width - spacing) / 2
+            let childProposal = ProposedViewSize(width: columnWidth, height: bounds.height)
+            subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: childProposal)
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX + columnWidth + spacing, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: childProposal
+            )
+            return
+        }
+
+        var y = bounds.minY
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            subview.place(
+                at: CGPoint(x: bounds.minX, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: size.height)
+            )
+            y += size.height + spacing
         }
     }
 }

@@ -145,6 +145,15 @@ struct SegmentedStorageBar: View {
         .clipShape(Capsule())
         .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.85), value: activeID)
         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: visibleSegments)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("空间分布")
+        .accessibilityValue(accessibilitySummary)
+    }
+
+    private var accessibilitySummary: String {
+        visibleSegments
+            .map { "\($0.label) \(ByteFormat.compact($0.bytes))" }
+            .joined(separator: "，")
     }
 
     nonisolated static func widths(
@@ -183,10 +192,12 @@ struct SparklineView: View {
         let gridLines = self.gridLines
         let capacity = self.capacity
         Canvas { context, size in
-            guard size.width > 4, size.height > 4 else { return }
+            guard size.width > 12, size.height > 12 else { return }
 
             let insetTop: CGFloat = 6
-            let insetBottom: CGFloat = 4
+            let insetBottom: CGFloat = 5
+            let insetTrailing: CGFloat = 5
+            let plotWidth = max(size.width - insetTrailing, 1)
             let plotHeight = max(size.height - insetTop - insetBottom, 1)
 
             // Faint horizontal guide lines.
@@ -210,10 +221,20 @@ struct SparklineView: View {
             baseline.addLine(to: CGPoint(x: size.width, y: size.height - insetBottom))
             context.stroke(baseline, with: .color(Color.primary.opacity(0.09)), lineWidth: 0.75)
 
-            let peak = max(series.flatMap(\.values).max() ?? 0, minimumScale) * 1.15
-            let maxCount = series.map(\.values.count).max() ?? 0
+            var maxValue: Double = 0
+            var maxCount = 0
+            for item in series {
+                if item.values.count > maxCount {
+                    maxCount = item.values.count
+                }
+                for value in item.values where value.isFinite && value > maxValue {
+                    maxValue = value
+                }
+            }
+            let baseScale = minimumScale.isFinite ? max(minimumScale, 1) : 1
+            let peak = max(maxValue, baseScale) * 1.15
             let totalSlots = max(capacity, maxCount, 2)
-            let stepX = size.width / CGFloat(totalSlots - 1)
+            let stepX = plotWidth / CGFloat(totalSlots - 1)
 
             for item in series {
                 let values = item.values
@@ -221,13 +242,15 @@ struct SparklineView: View {
 
                 let points: [CGPoint] = {
                     if values.count == 1 {
-                        let clamped = min(max(values[0], 0) / peak, 1)
+                        let safe = values[0].isFinite ? max(values[0], 0) : 0
+                        let clamped = min(safe / peak, 1)
                         let y = size.height - insetBottom - plotHeight * CGFloat(clamped)
-                        return [CGPoint(x: max(size.width - stepX, 0), y: y), CGPoint(x: size.width, y: y)]
+                        return [CGPoint(x: max(plotWidth - stepX, 0), y: y), CGPoint(x: plotWidth, y: y)]
                     }
                     let startIndex = totalSlots - values.count
                     return values.enumerated().map { index, value in
-                        let clamped = min(max(value, 0) / peak, 1)
+                        let safe = value.isFinite ? max(value, 0) : 0
+                        let clamped = min(safe / peak, 1)
                         let y = size.height - insetBottom - plotHeight * CGFloat(clamped)
                         return CGPoint(x: CGFloat(startIndex + index) * stepX, y: y)
                     }
@@ -236,7 +259,7 @@ struct SparklineView: View {
                 let linePath = Self.smoothPath(through: points)
 
                 var fillPath = linePath
-                fillPath.addLine(to: CGPoint(x: points.last?.x ?? size.width, y: size.height - insetBottom))
+                fillPath.addLine(to: CGPoint(x: points.last?.x ?? plotWidth, y: size.height - insetBottom))
                 fillPath.addLine(to: CGPoint(x: points.first?.x ?? 0, y: size.height - insetBottom))
                 fillPath.closeSubpath()
 
@@ -340,7 +363,7 @@ extension View {
     }
 }
 
-/// Transient floating pill toast displayed above the bottom edge of the window.
+/// Transient floating pill toast displayed near the top edge of the detail pane.
 struct ToastPill: View {
     let message: AppEnvironment.ToastMessage
 
@@ -367,5 +390,17 @@ struct ToastPill: View {
         .padding(.vertical, 8)
         .floatingGlass(cornerRadius: 999)
         .accessibilityElement(children: .combine)
+        .onAppear {
+            let app: NSApplication? = NSApp
+            guard let app else { return }
+            NSAccessibility.post(
+                element: app,
+                notification: .announcementRequested,
+                userInfo: [
+                    .announcement: message.text,
+                    .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+                ]
+            )
+        }
     }
 }

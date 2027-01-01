@@ -49,6 +49,8 @@ struct DashboardSpaceSection: View {
                 ForEach(segments) { segment in
                     let hasBytes = segment.selectableBytes > 0 && model.totalFoundBytes > 0
                     let share = hasBytes ? Double(segment.selectableBytes) / Double(total) : 0
+                    let roundedPercent = Int((share * 100).rounded())
+                    let percentText = roundedPercent == 0 ? "<1%" : "\(roundedPercent)%"
                     Button {
                         onSelectCategory(segment.category)
                     } label: {
@@ -61,7 +63,7 @@ struct DashboardSpaceSection: View {
                                     .lineLimit(1)
                                 Text(
                                     hasBytes
-                                        ? "\(segment.selectableCount) 项 · \(Int((share * 100).rounded()))%"
+                                        ? "\(segment.selectableCount) 项 · \(percentText)"
                                         : "无体积占用"
                                 )
                                 .font(.caption2)
