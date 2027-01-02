@@ -59,6 +59,7 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(model.currentIndex, 0)
     }
 
+    @MainActor
     func testExportLayoutKeepsBackdropAndMarksAligned() {
         let canvasSize = CGSize(width: 800, height: 800)
         let imageSize = CGSize(width: 800, height: 400)

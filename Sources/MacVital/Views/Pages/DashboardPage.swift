@@ -1,204 +1,286 @@
 import SwiftUI
+import AppKit
 import MacVitalKit
 
 struct DashboardPage: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(ScanViewModel.self) private var model
+    @Environment(ScreenRecorder.self) private var recorder
+    @Environment(LiveBroadcaster.self) private var live
+    @Environment(ScreenPenController.self) private var pen
+    @Environment(ScreenshotService.self) private var shots
+
+    @State private var highlightedCategory: ScanCategory?
+    @State private var isVisible = false
+    @State private var isWindowMiniaturized = false
+    @State private var hostWindowBox = WeakWindowBox()
 
     var body: some View {
-        // Storage, what a scan can give back, and the one thing to do about
-        // it. This page used to also repeat the sidebar as a grid of quick
-        // actions and repeat the permission banner and Settings as status
-        // cards; all three were ways to reach things already one click away.
-        VStack(spacing: 28) {
-            Spacer(minLength: 0)
-            overview
-            primaryAction
-            Spacer(minLength: 0)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                DashboardHeroCard(
+                    disk: environment.diskSpace,
+                    model: model,
+                    quarantineBytes: environment.quarantineBytes,
+                    onStartScan: startScan,
+                    onReviewResults: {
+                        model.categoryFilter = nil
+                        environment.page = .junk
+                    },
+                    onStopScan: { model.cancelScan() }
+                )
+
+                DashboardSpaceSection(
+                    model: model,
+                    highlightedCategory: $highlightedCategory,
+                    onSelectCategory: { category in
+                        model.categoryFilter = category
+                        environment.page = .junk
+                    }
+                )
+
+                AdaptiveTwoColumnLayout(minColumnWidth: 320, spacing: 14) {
+                    DashboardNetworkCard(
+                        monitor: environment.networkSpeeds,
+                        showInMenuBar: environment.settings.showMenuBarSpeed,
+                        onToggleMenuBar: toggleMenuBarSpeed
+                    )
+                    DashboardSafetyCard(environment: environment)
+                }
+
+                DashboardWorkbenchSection(
+                    environment: environment,
+                    model: model,
+                    recorder: recorder,
+                    live: live,
+                    pen: pen,
+                    shots: shots,
+                    onQuickRegionCapture: startQuickRegionCapture
+                )
+
+                if !environment.recentHistory.isEmpty {
+                    DashboardRecentActivityCard(
+                        entries: environment.recentHistory,
+                        onOpenHistory: { environment.openQuarantine(tab: .history) }
+                    )
+                }
+            }
+            .frame(maxWidth: 980, alignment: .leading)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
-        .frame(maxWidth: 760)
-        .padding(.horizontal, Theme.Metric.pagePaddingH)
-        .padding(.vertical, Theme.Metric.pagePaddingV)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            HostWindowBinder(box: hostWindowBox) { window in
+                isWindowMiniaturized = window?.isMiniaturized ?? false
+                syncDashboardSpeedConsumer()
+            }
+        )
         .navigationSubtitle(statusLine)
-        .task { environment.refreshDiskSpace() }
+        .task {
+            environment.refreshDiskSpace()
+            await environment.refreshRecentHistory()
+        }
+        .onAppear {
+            isVisible = true
+            isWindowMiniaturized = hostWindowBox.window?.isMiniaturized ?? false
+            syncDashboardSpeedConsumer()
+        }
+        .onDisappear {
+            isVisible = false
+            environment.networkSpeeds.release(consumer: .dashboard)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
+            environment.networkSpeeds.release(consumer: .dashboard)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didUnhideNotification)) { _ in
+            syncDashboardSpeedConsumer()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { notification in
+            guard let window = notification.object as? NSWindow,
+                  let host = hostWindowBox.window,
+                  window === host else { return }
+            isWindowMiniaturized = true
+            syncDashboardSpeedConsumer()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { notification in
+            guard let window = notification.object as? NSWindow,
+                  let host = hostWindowBox.window,
+                  window === host else { return }
+            isWindowMiniaturized = false
+            syncDashboardSpeedConsumer()
+        }
     }
 
-    @ViewBuilder
-    private var primaryAction: some View {
-        if model.isScanning {
-            Button("正在扫描…") { environment.page = .junk }
-                .controlSize(.large)
-        } else if !model.findings.isEmpty {
-            Button("查看可回收项目") { environment.page = .junk }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-        } else {
-            Button("扫描可回收空间") {
-                environment.page = .junk
-                Task { await model.startScan() }
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(model.isCleaning)
-        }
-    }
+    // MARK: - Derived copy & actions
 
     private var statusLine: String {
         guard let disk = environment.diskSpace else { return "正在读取磁盘信息…" }
         let free = ByteFormat.string(disk.free)
-        if model.totalFoundBytes > 0 {
-            return "可用 \(free) · 上次扫描发现 \(ByteFormat.string(model.totalFoundBytes)) 可回收"
+        if model.isScanning {
+            let progress = min(max(model.progressFraction, 0), 1)
+            return "正在扫描 · \(Int((progress * 100).rounded()))%"
+        }
+        if model.selectableCount > 0 {
+            if model.totalFoundBytes > 0 {
+                return "\(disk.volumeName) · 可用 \(free) · 发现 \(ByteFormat.string(model.totalFoundBytes)) 可回收"
+            }
+            return "\(disk.volumeName) · 可用 \(free) · 发现 \(model.selectableCount) 项可清理"
+        }
+        if !model.findings.isEmpty {
+            return "\(disk.volumeName) · 可用 \(free) · 扫描到 \(model.findings.count) 项（已锁定）"
+        }
+        if model.phase == .results, !model.scanWarnings.isEmpty {
+            return "\(disk.volumeName) · 可用 \(free) · 扫描未完整完成"
         }
         if disk.usedFraction > 0.9 {
-            return "可用 \(free) · 磁盘快满了，建议扫描一次"
+            return "\(disk.volumeName) · 可用 \(free) · 磁盘紧张，建议立即扫描"
         }
-        return "可用 \(free)"
+        return "\(disk.volumeName) · 可用 \(free)"
     }
 
-    // MARK: - Overview
-
-    private var overview: some View {
-        HStack(alignment: .center, spacing: 32) {
-            storageRing
-            statGrid
-        }
-    }
-
-    private var storageRing: some View {
-        ProgressRing(
-            value: environment.diskSpace?.usedFraction ?? 0,
-            lineWidth: 9,
-            tint: (environment.diskSpace?.usedFraction ?? 0) > 0.9 ? Theme.junk : Theme.accent
-        ) {
-            VStack(spacing: 2) {
-                if let disk = environment.diskSpace {
-                    Text(ByteFormat.compact(disk.used))
-                        .font(.title.weight(.medium))
-                        .monospacedDigit()
-                    Text("已用 / \(ByteFormat.compact(disk.total))")
-                        .font(.subheadline)
-                        .foregroundStyle(.tertiary)
-                } else {
-                    ProgressView().controlSize(.small)
-                }
-            }
-        }
-        .frame(width: 122, height: 122)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("存储空间")
-        .accessibilityValue(environment.diskSpace.map {
-            "已用 \(ByteFormat.string($0.used))，共 \(ByteFormat.string($0.total))"
-        } ?? "正在读取")
-    }
-
-    private var statGrid: some View {
-        LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: Theme.Metric.gridSpacing), GridItem(.flexible(), spacing: Theme.Metric.gridSpacing)],
-            spacing: Theme.Metric.gridSpacing
-        ) {
-            ForEach(stats, id: \.label) { stat in
-                if stat.label == "隔离区" {
-                    // The way into the quarantine from the window, now that
-                    // the quick-action grid that carried it is gone.
-                    Button { environment.showQuarantine = true } label: {
-                        StatTile(label: stat.label, value: stat.value, dot: stat.dot,
-                                 valueTint: stat.tint, showsDisclosure: true)
-                    }
-                    .buttonStyle(.plain)
-                    .help("打开隔离区（⇧⌘K）")
-                } else {
-                    StatTile(label: stat.label, value: stat.value, dot: stat.dot, valueTint: stat.tint)
-                }
-            }
+    private func syncDashboardSpeedConsumer() {
+        let app: NSApplication? = NSApp
+        if isVisible && !isWindowMiniaturized && app?.isHidden != true {
+            environment.networkSpeeds.acquire(consumer: .dashboard)
+        } else {
+            environment.networkSpeeds.release(consumer: .dashboard)
         }
     }
 
-    /// The dot encodes *state*, not category.
-    ///
-    /// It used to be one colour per tile — orange, blue, orange, green — which
-    /// looked like a legend and was not one: the same orange meant "space you
-    /// could reclaim" on one tile and "files awaiting deletion" on the next.
-    /// Four decorative colours are four things for the eye to resolve before
-    /// discovering none of them mean anything. Now: coloured means there is
-    /// something to act on, grey means there is not.
-    private var stats: [(label: String, value: String, dot: Color, tint: Color)] {
-        let scanned = model.totalFoundBytes
-        let quarantined = environment.quarantineBytes
-        let almostFull = (environment.diskSpace?.usedFraction ?? 0) > 0.9
-        let quarantineCorrupted: Bool = {
-            if case .manifestCorrupted = environment.quarantineHealth { return true }
-            return false
-        }()
+    private func startScan() {
+        model.categoryFilter = nil
+        environment.page = .junk
+        Task { await model.startScan() }
+    }
 
-        return [
-            (
-                "可回收",
-                scanned > 0 ? ByteFormat.string(scanned) : "未扫描",
-                scanned > 0 ? Theme.junk : Theme.tertiaryLabel,
-                scanned > 0 ? Theme.junk : Theme.secondaryLabel
-            ),
-            (
-                "缓存",
-                model.findings.isEmpty ? "—" : ByteFormat.string(model.bytes(in: .caches)),
-                model.bytes(in: .caches) > 0 ? Theme.accent : Theme.tertiaryLabel,
-                model.findings.isEmpty ? Theme.secondaryLabel : Theme.label
-            ),
-            (
-                "隔离区",
-                quarantineCorrupted ? "清单异常" : (quarantined > 0 ? ByteFormat.string(quarantined) : "空"),
-                quarantineCorrupted ? Theme.junk : (quarantined > 0 ? Theme.accent : Theme.tertiaryLabel),
-                quarantineCorrupted ? Theme.junk : (quarantined > 0 ? Theme.label : Theme.secondaryLabel)
-            ),
-            (
-                "可用空间",
-                environment.diskSpace.map { ByteFormat.string($0.free) } ?? "—",
-                almostFull ? Theme.junk : Theme.success,
-                almostFull ? Theme.junk : Theme.success
-            ),
-        ]
+    private func toggleMenuBarSpeed() {
+        let next = !environment.settings.showMenuBarSpeed
+        environment.settings.showMenuBarSpeed = next
+        environment.applyMenuBarSpeedSetting()
+        environment.showToast(
+            next ? "已在菜单栏显示实时网速" : "已隐藏菜单栏网速",
+            systemImage: next ? "menubar.rectangle" : "eye.slash",
+            tint: .accent
+        )
+    }
+
+    @MainActor
+    private func startQuickRegionCapture() {
+        let previousCapture = shots.latest?.url
+        let mainWindow = hostWindowBox.window ?? NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
+        Task {
+            await shots.capture(mode: .region, hiding: mainWindow)
+            let hasNewCapture = shots.latest?.url != previousCapture
+            let hasError = shots.errorMessage != nil
+            guard hasNewCapture || hasError else { return }
+            environment.page = .screenshot
+        }
     }
 }
 
-// MARK: - Pieces
+private final class WeakWindowBox {
+    weak var window: NSWindow?
+}
 
-private struct StatTile: View {
-    let label: String
-    let value: String
-    let dot: Color
-    let valueTint: Color
-    var showsDisclosure = false
+/// Captures the exact host `NSWindow` for `DashboardPage` so window-level
+/// notifications (e.g., miniaturizing Settings) are not confused with it.
+private struct HostWindowBinder: NSViewRepresentable {
+    let box: WeakWindowBox
+    let onAttach: @MainActor (NSWindow?) -> Void
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(dot)
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-                Text(label)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                if showsDisclosure {
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                }
-            }
-            Text(value)
-                .font(.title2.weight(.medium))
-                .monospacedDigit()
-                .foregroundStyle(valueTint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+    func makeNSView(context: Context) -> BinderView {
+        let view = BinderView()
+        view.box = box
+        view.onAttach = onAttach
+        return view
+    }
+
+    func updateNSView(_ nsView: BinderView, context: Context) {
+        nsView.box = box
+        nsView.onAttach = onAttach
+        if nsView.window !== box.window {
+            box.window = nsView.window
         }
-        .accessibilityElement(children: .combine)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .frame(maxHeight: .infinity)
-        .background(Theme.well, in: RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
+    }
+
+    final class BinderView: NSView {
+        weak var box: WeakWindowBox?
+        var onAttach: (@MainActor (NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            box?.window = window
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.onAttach?(self.window)
+            }
+        }
+    }
+}
+
+/// Deterministic two-column equal-height layout that falls back to a single
+/// vertical stack below `minColumnWidth * 2 + spacing`, preserving child view
+/// identity regardless of dynamic text width.
+private struct AdaptiveTwoColumnLayout: Layout {
+    var minColumnWidth: CGFloat = 320
+    var spacing: CGFloat = 14
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let width = proposal.width ?? (minColumnWidth * 2 + spacing)
+
+        if subviews.count == 2, width >= minColumnWidth * 2 + spacing {
+            let columnWidth = (width - spacing) / 2
+            let first = subviews[0].sizeThatFits(ProposedViewSize(width: columnWidth, height: nil))
+            let second = subviews[1].sizeThatFits(ProposedViewSize(width: columnWidth, height: nil))
+            return CGSize(width: width, height: max(first.height, second.height))
+        }
+
+        var totalHeight: CGFloat = 0
+        for (index, subview) in subviews.enumerated() {
+            let size = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+            totalHeight += size.height
+            if index < subviews.count - 1 {
+                totalHeight += spacing
+            }
+        }
+        return CGSize(width: width, height: totalHeight)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard !subviews.isEmpty else { return }
+
+        if subviews.count == 2, bounds.width >= minColumnWidth * 2 + spacing {
+            let columnWidth = (bounds.width - spacing) / 2
+            let childProposal = ProposedViewSize(width: columnWidth, height: bounds.height)
+            subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: childProposal)
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX + columnWidth + spacing, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: childProposal
+            )
+            return
+        }
+
+        var y = bounds.minY
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            subview.place(
+                at: CGPoint(x: bounds.minX, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: size.height)
+            )
+            y += size.height + spacing
+        }
     }
 }

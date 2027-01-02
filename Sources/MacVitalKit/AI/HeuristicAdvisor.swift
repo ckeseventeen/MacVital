@@ -71,6 +71,46 @@ public struct HeuristicAdvisor: AIAdvisor {
                 0.85
             )
         }
+        if path.contains("/.cache/huggingface") {
+            return (
+                "Hugging Face 模型权重与分词器缓存。",
+                "删除后可重新下载，但大型模型通常体积很大且重新拉取耗时较长。",
+                .reviewFirst,
+                0.65
+            )
+        }
+        if path.contains("/.ollama/models") {
+            return (
+                "Ollama 本地模型文件。",
+                "删除后需要重新执行 `ollama pull`，若启用了本机 AI 判定也会受影响。",
+                .reviewFirst,
+                0.55
+            )
+        }
+        if path.contains("/Caches/ms-playwright") {
+            return (
+                "Playwright 自动化测试使用的浏览器内核缓存。",
+                "删除后运行 `playwright install` 可重新下载安装。",
+                .reviewFirst,
+                0.72
+            )
+        }
+        if path.contains("/Caches/uv") || path.contains("/.bun/install/cache") {
+            return (
+                "\(evidence.kindHint)，包管理器下载的依赖缓存。",
+                "删除不影响已安装环境，后续联网安装时会自动重新下载。",
+                .safeToRemove,
+                0.82
+            )
+        }
+        if path.contains("/.conda/pkgs") {
+            return (
+                "Conda / Mamba 下载的包归档与硬链接缓存。",
+                "若存在离线环境或共享硬链接，清理前建议确认仍可联网重建。",
+                .reviewFirst,
+                0.6
+            )
+        }
         if path.hasPrefix("~/Library/Caches/") {
             let idle = evidence.ageInDays ?? 0
             return (

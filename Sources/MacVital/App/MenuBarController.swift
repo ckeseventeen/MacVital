@@ -34,7 +34,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if statusItem != nil {
             // Re-applying settings should also heal a monitor whose timer was
             // stopped while its status item survived.
-            speeds.start()
+            speeds.acquire(consumer: .menuBar)
             render()
             return
         }
@@ -42,7 +42,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         item.button?.imagePosition = .noImage
         item.menu = makeMenu()
         statusItem = item
-        speeds.start()
+        speeds.acquire(consumer: .menuBar)
         render()
     }
 
@@ -50,7 +50,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         guard let statusItem else { return }
         NSStatusBar.system.removeStatusItem(statusItem)
         self.statusItem = nil
-        speeds.stop()
+        speeds.release(consumer: .menuBar)
     }
 
     // MARK: - Screen pen

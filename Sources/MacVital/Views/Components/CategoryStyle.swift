@@ -37,14 +37,21 @@ struct CategoryIcon: View {
     var isEnabled: Bool = true
 
     var body: some View {
+        let tint = isEnabled ? category.tint : Color.secondary
+        let shape = RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
         Image(systemName: category.symbolName)
-            .font(.system(size: size * 0.5, weight: .medium))
-            .foregroundStyle(isEnabled ? category.tint : Color.secondary)
+            .font(.system(size: size * 0.48, weight: .semibold))
+            .foregroundStyle(tint)
             .frame(width: size, height: size)
             .background(
-                (isEnabled ? category.tint : Color.secondary).opacity(0.14),
-                in: RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
+                LinearGradient(
+                    colors: [tint.opacity(0.20), tint.opacity(0.09)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: shape
             )
+            .overlay(shape.strokeBorder(tint.opacity(0.22), lineWidth: 0.7))
     }
 }
 
@@ -54,21 +61,21 @@ struct CategoryIcon: View {
 struct CategoryProportionBar: View {
     let segments: [(category: ScanCategory, bytes: Int64)]
     var height: CGFloat = 10
-
-    private var total: Int64 { max(segments.reduce(0) { $0 + $1.bytes }, 1) }
+    var highlightedCategory: ScanCategory? = nil
 
     var body: some View {
-        GeometryReader { geometry in
-            HStack(spacing: 1.5) {
-                ForEach(segments, id: \.category) { segment in
-                    segment.category.tint
-                        .frame(width: max(geometry.size.width * CGFloat(segment.bytes) / CGFloat(total) - 1.5, 0))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        let mapped = segments.map {
+            SegmentedStorageBar.Segment(
+                id: $0.category.rawValue,
+                label: $0.category.title,
+                bytes: $0.bytes,
+                color: $0.category.tint
+            )
         }
-        .frame(height: height)
-        .background(Color.secondary.opacity(0.12))
-        .clipShape(Capsule())
+        SegmentedStorageBar(
+            segments: mapped,
+            height: height,
+            highlightedID: highlightedCategory?.rawValue
+        )
     }
 }

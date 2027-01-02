@@ -36,6 +36,19 @@ final class AppEnvironment {
     let live = LiveBroadcaster()
     @ObservationIgnored private lazy var menuBar = MenuBarController(speeds: networkSpeeds, environment: self)
 
+    struct ToastMessage: Identifiable, Equatable, Sendable {
+        enum ToastTint: Equatable, Sendable {
+            case accent
+            case success
+            case warning
+        }
+
+        let id = UUID()
+        let text: String
+        let systemImage: String
+        let tint: ToastTint
+    }
+
     /// Which page the shell is showing.
     var page: AppPage = .dashboard
     var diskSpace: DiskSpace.Snapshot?
@@ -43,6 +56,10 @@ final class AppEnvironment {
     /// actions and the junk page's footer both raise them from different
     /// branches of the tree.
     var showQuarantine = false
+    var quarantineInitialTab: QuarantineView.Tab = .items
+    private(set) var recentHistory: [OperationHistoryEntry] = []
+    private(set) var toast: ToastMessage?
+    @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
 
     init() {
         // The retention window is a user setting, and the confirm sheet quotes
@@ -167,12 +184,17 @@ final class AppEnvironment {
 
     // MARK: - Menu bar
 
-    /// Called on launch and whenever the setting changes. The status item owns
-    /// the monitor's lifetime — no point sampling interface counters once a
-    /// second for a readout nobody is showing.
+    /// Called on launch and whenever menu bar preferences change.
     func applyMenuBarSetting() {
+        applyMenuBarSpeedSetting()
+        applyMenuBarPenSetting()
+    }
+
+    /// Updates only the throughput status item. The monitor uses consumer
+    /// reference counting so the dashboard card can share it independently.
+    func applyMenuBarSpeedSetting() {
         // The status items are AppKit, so they are told about changes
-        // explicitly rather than observed. Both callbacks hand over the value
+        // explicitly rather than observed. The callback hands over the value
         // the item renders, after it has been stored — never a "something is
         // about to change" signal that would leave the item one sample behind.
         if settings.showMenuBarSpeed {
@@ -184,7 +206,10 @@ final class AppEnvironment {
             networkSpeeds.onSample = nil
             menuBar.hide()
         }
+    }
 
+    /// Updates only the screen-tools status item without touching speed telemetry.
+    func applyMenuBarPenSetting() {
         if settings.showMenuBarPen {
             menuBar.showPenItem()
             screenPen.onActiveChange = { [weak self] in self?.menuBar.refreshPenItem() }
@@ -199,10 +224,44 @@ final class AppEnvironment {
         diskSpace = DiskSpace.current()
     }
 
-    func refreshQuarantine() async {
+    func refreshQuarantine(recentHistoryEntries: [OperationHistoryEntry]? = nil) async {
         quarantineHealth = await quarantine.health()
         quarantineRecords = await quarantine.allRecords()
         quarantineBytes = await quarantine.totalBytes()
+        if let recentHistoryEntries {
+            updateRecentHistory(from: recentHistoryEntries)
+        } else {
+            await refreshRecentHistory()
+        }
+    }
+
+    func openQuarantine(tab: QuarantineView.Tab = .items) {
+        quarantineInitialTab = tab
+        showQuarantine = true
+    }
+
+    func updateRecentHistory(from entries: [OperationHistoryEntry], limit: Int = 4) {
+        recentHistory = Array(entries.prefix(max(0, limit)))
+    }
+
+    func refreshRecentHistory(limit: Int = 4) async {
+        let entries = await history.allEntries()
+        updateRecentHistory(from: entries, limit: limit)
+    }
+
+    func showToast(
+        _ text: String,
+        systemImage: String = "checkmark.circle.fill",
+        tint: ToastMessage.ToastTint = .success
+    ) {
+        toastDismissTask?.cancel()
+        let message = ToastMessage(text: text, systemImage: systemImage, tint: tint)
+        toast = message
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2400))
+            guard !Task.isCancelled, let self, self.toast?.id == message.id else { return }
+            self.toast = nil
+        }
     }
 
     // MARK: - Privileged helper
@@ -241,6 +300,11 @@ final class AppEnvironment {
 
     func refreshHelperStatus() {
         helperErrorMessage = nil
+        helperStatus = helper.status()
+    }
+
+    /// Updates helper status on app activation without wiping a visible error message.
+    func syncHelperStatus() {
         helperStatus = helper.status()
     }
 }

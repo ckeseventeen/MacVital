@@ -125,6 +125,10 @@ targets:
       - path: Sources/MacVital/Annotate/WhiteboardStore.swift
       - path: Sources/MacVital/Annotate/WhiteboardViewModel.swift
       - path: Sources/MacVital/Annotate/CanvasUndoOrder.swift
+      - path: Sources/MacVital/Views/Components/StorageBarLayout.swift
+      - path: Sources/MacVital/App/DiskSpace.swift
+      - path: Sources/MacVital/App/NetworkRouteParser.swift
+      - path: Sources/MacVital/App/NetworkSpeedMonitor.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.macvital.MacVitalAppLogicTests

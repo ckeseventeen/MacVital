@@ -27,10 +27,11 @@ public struct ProtectedPaths: Sendable {
     private let sensitiveRoots: [String]
 
     public init(home: String = PathRedaction.home) {
-        self.home = home
-        self.hardDenyPrefixes = Self.makeHardDenyPrefixes(home: home)
-        self.criticalExactPaths = Self.makeCriticalExactPaths(home: home)
-        self.sensitiveRoots = Self.makeSensitiveRoots(home: home)
+        let normalizedHome = Self.normalize(home)
+        self.home = normalizedHome
+        self.hardDenyPrefixes = Self.makeHardDenyPrefixes(home: normalizedHome)
+        self.criticalExactPaths = Self.makeCriticalExactPaths(home: normalizedHome)
+        self.sensitiveRoots = Self.makeSensitiveRoots(home: normalizedHome)
     }
 
     // MARK: - Tier 1: absolute

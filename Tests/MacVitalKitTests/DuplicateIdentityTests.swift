@@ -199,4 +199,55 @@ final class DuplicateIdentityTests: XCTestCase {
         XCTAssertFalse(DuplicateFileScanner.shouldSkipDataless(flags: 0, downloadingStatus: .current))
         XCTAssertFalse(DuplicateFileScanner.shouldSkipDataless(flags: 0, downloadingStatus: nil))
     }
+
+    func testDuplicateGroupBuildGroupsByDigestSortsAndHandlesNilKey() {
+        func makeFinding(
+            path: String,
+            category: ScanCategory = .duplicateFiles,
+            size: Int64,
+            groupKey: String?,
+            keeper: String?,
+            allowed: Bool = true
+        ) -> Finding {
+            let item = ScanItem(
+                path: path,
+                category: category,
+                ruleID: "file.duplicate.downloads",
+                kindHint: "副本",
+                sizeBytes: size,
+                isDirectory: false,
+                groupKey: groupKey,
+                duplicateKeeperPath: keeper
+            )
+            let decision: RuleDecision = allowed
+                ? .allow("file.duplicate.downloads", "ok")
+                : .deny("file.duplicate.downloads", .inUse, "locked")
+            return Finding(item: item, decision: decision)
+        }
+
+        let bigA = makeFinding(path: "/tmp/a1.zip", size: 500, groupKey: "digest-big", keeper: "/tmp/orig-big.zip")
+        let bigB = makeFinding(path: "/tmp/a2.zip", size: 500, groupKey: "digest-big", keeper: "/tmp/orig-big.zip", allowed: false)
+        let smallA = makeFinding(path: "/tmp/b1.pdf", size: 200, groupKey: "digest-small", keeper: "/tmp/orig-small.pdf")
+        let smallB = makeFinding(path: "/tmp/b2.pdf", size: 200, groupKey: "digest-small", keeper: "/tmp/orig-small.pdf")
+        let ungrouped = makeFinding(path: "/tmp/single.mov", size: 100, groupKey: nil, keeper: nil)
+        let unrelated = makeFinding(path: "/tmp/cache.bin", category: .caches, size: 999, groupKey: "digest-big", keeper: nil)
+
+        let groups = DuplicateGroup.build(from: [smallA, ungrouped, bigB, unrelated, smallB, bigA])
+        XCTAssertEqual(groups.count, 3)
+
+        XCTAssertEqual(groups[0].id, "digest-big")
+        XCTAssertEqual(groups[0].keeperDisplayName, "orig-big.zip")
+        XCTAssertEqual(groups[0].duplicates.count, 2)
+        XCTAssertEqual(groups[0].totalReclaimableBytes, 500)
+        XCTAssertEqual(groups[0].selectableIDs, [bigA.id])
+
+        XCTAssertEqual(groups[1].id, "digest-small")
+        XCTAssertEqual(groups[1].totalReclaimableBytes, 400)
+        XCTAssertEqual(groups[1].duplicates.count, 2)
+
+        XCTAssertEqual(groups[2].id, "single:\(ungrouped.id.uuidString)")
+        XCTAssertNil(groups[2].digest)
+        XCTAssertNil(groups[2].keeperPath)
+        XCTAssertEqual(groups[2].keeperDisplayName, "single.mov")
+    }
 }

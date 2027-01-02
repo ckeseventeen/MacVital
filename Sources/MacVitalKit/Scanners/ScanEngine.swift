@@ -151,6 +151,13 @@ public struct ScanEngine: Sendable {
             }
         }
 
+        // Drop user-ignored paths before rule evaluation and AI explanations so
+        // excluded paths are never sent to local or cloud models.
+        let ignoredPrefixes = Self.normalizedIgnoredPrefixes(options.ignoredPaths, home: context.home)
+        if !ignoredPrefixes.isEmpty {
+            items.removeAll { Self.isIgnored($0.path, ignoredPrefixes: ignoredPrefixes) }
+        }
+
         // One process snapshot for the whole evaluation pass, taken after the
         // scan so it reflects what is running now rather than 40 seconds ago.
         let engine = RuleEngine(
@@ -219,6 +226,35 @@ public struct ScanEngine: Sendable {
                 parent = (parent as NSString).deletingLastPathComponent
             }
             return true
+        }
+    }
+
+    public static func normalizedIgnoredPrefixes(_ rawPaths: [String], home: String = PathRedaction.home) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in rawPaths {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let expanded: String
+            if trimmed == "~" {
+                expanded = home
+            } else if trimmed.hasPrefix("~/") {
+                expanded = home + String(trimmed.dropFirst(1))
+            } else {
+                expanded = trimmed
+            }
+            let normalized = ProtectedPaths.normalize(expanded)
+            guard normalized != "/", seen.insert(normalized).inserted else { continue }
+            result.append(normalized)
+        }
+        return result
+    }
+
+    public static func isIgnored(_ path: String, ignoredPrefixes: [String]) -> Bool {
+        guard !ignoredPrefixes.isEmpty else { return false }
+        let normalized = ProtectedPaths.normalize(path)
+        return ignoredPrefixes.contains { prefix in
+            normalized == prefix || normalized.hasPrefix(prefix + "/")
         }
     }
 }

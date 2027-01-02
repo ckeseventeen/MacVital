@@ -22,8 +22,15 @@ struct RootView: View {
                     openWindow(id: MacVitalApp.mainWindowID)
                 }
             }
-            .sheet(isPresented: Bindable(environment).showQuarantine) {
-                QuarantineView(isPresented: Bindable(environment).showQuarantine, environment: environment)
+            .sheet(
+                isPresented: Bindable(environment).showQuarantine,
+                onDismiss: { environment.quarantineInitialTab = .items }
+            ) {
+                QuarantineView(
+                    isPresented: Bindable(environment).showQuarantine,
+                    environment: environment,
+                    initialTab: environment.quarantineInitialTab
+                )
             }
             // 编辑 › 撤销「移入隔离区」, the way every Mac app offers to take
             // back the last thing it did. Registered on the window's undo
@@ -48,7 +55,7 @@ struct RootView: View {
             ) {
                 Button("查看隔离区") {
                     model.undoReport = nil
-                    environment.showQuarantine = true
+                    environment.openQuarantine(tab: .items)
                 }
                 Button("好", role: .cancel) { model.undoReport = nil }
             } message: {
@@ -135,9 +142,12 @@ struct PermissionBanner: View {
         // the banner gets half the window, and wrapping there broke a
         // sentence over four lines next to the buttons.
         HStack(spacing: 11) {
-            Image(systemName: isDenied ? "lock.shield.fill" : "questionmark.circle.fill")
-                .foregroundStyle(isDenied ? Theme.junk : Theme.secondaryLabel)
-                .accessibilityHidden(true)
+            GlyphTile(
+                systemImage: isDenied ? "lock.shield.fill" : "questionmark.circle.fill",
+                tint: isDenied ? Theme.junk : .secondary,
+                size: 28
+            )
+            .accessibilityHidden(true)
             message
                 .layoutPriority(-1)
             Spacer(minLength: 8)
@@ -149,13 +159,23 @@ struct PermissionBanner: View {
                 Button("前往设置") { permissions.openSystemSettings() }
                 Button("授权后重启") { permissions.relaunch() }
                     .buttonStyle(.borderedProminent)
+                    .tint(isDenied ? Theme.junk : Theme.accent)
             }
             .controlSize(.small)
             .fixedSize()
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 9)
-        .background((isDenied ? Theme.junk : Color.secondary).opacity(0.09))
+        .background(
+            LinearGradient(
+                colors: [
+                    (isDenied ? Theme.junk : Color.secondary).opacity(0.11),
+                    (isDenied ? Theme.junk : Color.secondary).opacity(0.05),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        )
     }
 
     private var headline: String {
