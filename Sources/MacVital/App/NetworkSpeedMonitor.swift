@@ -38,11 +38,11 @@ final class NetworkSpeedMonitor {
     /// — the same push, minus a framework.
     @ObservationIgnored var onSample: ((_ download: Double, _ upload: Double) -> Void)?
 
-    private var activeConsumers: Set<Consumer> = []
+    @ObservationIgnored private var activeConsumers: Set<Consumer> = []
     private var isActive = false
     let historyLimit = 30
-    private var previous: Sample?
-    private var previousTime: CFAbsoluteTime?
+    @ObservationIgnored private var previous: Sample?
+    @ObservationIgnored private var previousTime: CFAbsoluteTime?
     @ObservationIgnored private let timerBox = TimerBox()
     @ObservationIgnored private let sampleProvider: () -> Sample?
     @ObservationIgnored private let nowProvider: () -> CFAbsoluteTime
@@ -107,14 +107,18 @@ final class NetworkSpeedMonitor {
         // It used to count as all-zero counters, and the next good read then
         // differenced every byte since boot into a single "second".
         guard let sample = sampleProvider() else { return }
-        defer {
-            previous = sample
-            previousTime = now
+        guard let previous, let previousTime else {
+            self.previous = sample
+            self.previousTime = now
+            return
         }
-        guard let previous, let previousTime, now > previousTime else { return }
+        guard now > previousTime else { return }
 
         let elapsed = now - previousTime
         guard elapsed > 0, elapsed.isFinite else { return }
+        self.previous = sample
+        self.previousTime = now
+
         // Counters are monotonic; a decrease means an interface went away or
         // was reset, so drop the interval rather than reporting a negative.
         let deltaIn = sample.bytesIn >= previous.bytesIn ? sample.bytesIn - previous.bytesIn : 0
@@ -139,6 +143,7 @@ final class NetworkSpeedMonitor {
     }
 
     private func tick() {
+        guard isActive else { return }
         step(at: nowProvider())
     }
 
@@ -171,6 +176,7 @@ enum SpeedFormat {
     /// Compact and fixed-width-ish, so the menu bar item does not resize on
     /// every sample. Decimal units, matching how link speeds are quoted.
     static func string(_ bytesPerSecond: Double) -> String {
+        guard bytesPerSecond.isFinite else { return "0 B/s" }
         let value = max(bytesPerSecond, 0)
         if value < 1_000 { return String(format: "%.0f B/s", value) }
         if value < 1_000_000 { return String(format: "%.0f KB/s", value / 1_000) }

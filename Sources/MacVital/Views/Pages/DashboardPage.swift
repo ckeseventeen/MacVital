@@ -13,6 +13,7 @@ struct DashboardPage: View {
     @State private var highlightedCategory: ScanCategory?
     @State private var isVisible = false
     @State private var isWindowMiniaturized = false
+    @State private var hostWindowBox = WeakWindowBox()
 
     var body: some View {
         ScrollView {
@@ -69,6 +70,12 @@ struct DashboardPage: View {
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .background(
+            HostWindowBinder(box: hostWindowBox) { window in
+                isWindowMiniaturized = window?.isMiniaturized ?? false
+                syncDashboardSpeedConsumer()
+            }
+        )
         .navigationSubtitle(statusLine)
         .task {
             environment.refreshDiskSpace()
@@ -76,8 +83,7 @@ struct DashboardPage: View {
         }
         .onAppear {
             isVisible = true
-            let app: NSApplication? = NSApp
-            isWindowMiniaturized = app?.windows.first(where: { $0.canBecomeMain })?.isMiniaturized ?? false
+            isWindowMiniaturized = hostWindowBox.window?.isMiniaturized ?? false
             syncDashboardSpeedConsumer()
         }
         .onDisappear {
@@ -91,12 +97,16 @@ struct DashboardPage: View {
             syncDashboardSpeedConsumer()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { notification in
-            guard (notification.object as? NSWindow)?.canBecomeMain == true else { return }
+            guard let window = notification.object as? NSWindow,
+                  let host = hostWindowBox.window,
+                  window === host else { return }
             isWindowMiniaturized = true
             syncDashboardSpeedConsumer()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { notification in
-            guard (notification.object as? NSWindow)?.canBecomeMain == true else { return }
+            guard let window = notification.object as? NSWindow,
+                  let host = hostWindowBox.window,
+                  window === host else { return }
             isWindowMiniaturized = false
             syncDashboardSpeedConsumer()
         }
@@ -158,13 +168,53 @@ struct DashboardPage: View {
     @MainActor
     private func startQuickRegionCapture() {
         let previousCapture = shots.latest?.url
-        let mainWindow = NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
+        let mainWindow = hostWindowBox.window ?? NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
         Task {
             await shots.capture(mode: .region, hiding: mainWindow)
             let hasNewCapture = shots.latest?.url != previousCapture
             let hasError = shots.errorMessage != nil
             guard hasNewCapture || hasError else { return }
             environment.page = .screenshot
+        }
+    }
+}
+
+private final class WeakWindowBox {
+    weak var window: NSWindow?
+}
+
+/// Captures the exact host `NSWindow` for `DashboardPage` so window-level
+/// notifications (e.g., miniaturizing Settings) are not confused with it.
+private struct HostWindowBinder: NSViewRepresentable {
+    let box: WeakWindowBox
+    let onAttach: @MainActor (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> BinderView {
+        let view = BinderView()
+        view.box = box
+        view.onAttach = onAttach
+        return view
+    }
+
+    func updateNSView(_ nsView: BinderView, context: Context) {
+        nsView.box = box
+        nsView.onAttach = onAttach
+        if nsView.window !== box.window {
+            box.window = nsView.window
+        }
+    }
+
+    final class BinderView: NSView {
+        weak var box: WeakWindowBox?
+        var onAttach: (@MainActor (NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            box?.window = window
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.onAttach?(self.window)
+            }
         }
     }
 }

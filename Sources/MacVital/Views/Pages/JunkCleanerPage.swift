@@ -25,6 +25,14 @@ struct JunkCleanerPage: View {
     /// already carries what most rows need in its 说明 column and tooltips.
     @SceneStorage("junk.showInspector") private var showInspector = false
 
+    private struct FilterKey: Equatable {
+        let findingsRevision: Int
+        let isScanning: Bool
+        let categoryFilter: ScanCategory?
+        let trimmedQuery: String
+        let sortOrder: [KeyPathComparator<Finding>]
+    }
+
     private struct SelectionSummary {
         let visibleCount: Int
         let visibleBytes: Int64
@@ -36,12 +44,24 @@ struct JunkCleanerPage: View {
         let visiblePrivilegedCount: Int
     }
 
+    @State private var cachedFilterKey: FilterKey?
+    @State private var cachedVisibleRows: [Finding] = []
+    @State private var cachedVisibleIDs: Set<Finding.ID> = []
+
     var body: some View {
         let trimmedQuery = searchText.trimmingCharacters(in: .whitespaces)
-        let visibleRows = (model.isScanning || model.findings.isEmpty)
-            ? []
-            : computeDisplayedFindings(query: trimmedQuery)
-        let visibleIDs = Set(visibleRows.map(\.id))
+        let filterKey = FilterKey(
+            findingsRevision: model.findingsRevision,
+            isScanning: model.isScanning,
+            categoryFilter: model.categoryFilter,
+            trimmedQuery: trimmedQuery,
+            sortOrder: sortOrder
+        )
+        let hasValidCache = cachedFilterKey == filterKey
+        let visibleRows = hasValidCache
+            ? cachedVisibleRows
+            : ((model.isScanning || model.findings.isEmpty) ? [] : computeDisplayedFindings(query: trimmedQuery))
+        let visibleIDs = hasValidCache ? cachedVisibleIDs : Set(visibleRows.map(\.id))
         let summary = computeSelectionSummary(visibleIDs: visibleIDs)
         let hasActiveFilter = model.categoryFilter != nil || !trimmedQuery.isEmpty
 
@@ -52,6 +72,7 @@ struct JunkCleanerPage: View {
             trimmedQuery: trimmedQuery,
             hasActiveFilter: hasActiveFilter
         )
+        .overlay(alignment: .top) { ToastOverlay() }
         .permissionBannerInset()
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
@@ -63,8 +84,19 @@ struct JunkCleanerPage: View {
         .onChange(of: rowSelection) { _, ids in
             model.selectedFindingID = ids.count == 1 ? ids.first : nil
         }
-        .onChange(of: visibleIDs) { _, ids in
+        .onChange(of: filterKey, initial: true) { oldValue, newValue in
+            let rows = (newValue.isScanning || model.findings.isEmpty)
+                ? []
+                : computeDisplayedFindings(query: newValue.trimmedQuery)
+            let ids = Set(rows.map(\.id))
+            cachedFilterKey = newValue
+            cachedVisibleRows = rows
+            cachedVisibleIDs = ids
             pruneRowSelection(validIDs: ids)
+            if oldValue.categoryFilter != newValue.categoryFilter
+                || oldValue.trimmedQuery != newValue.trimmedQuery {
+                model.dismissLastSummary()
+            }
         }
         .confirmationDialog(
             "全选所有可清理项目？",
@@ -542,14 +574,7 @@ struct JunkCleanerPage: View {
 
         return HStack(spacing: 14) {
             if model.isCleaning {
-                ProgressView(
-                    value: Double(model.cleanupProgress.done),
-                    total: Double(max(model.cleanupProgress.total, 1))
-                )
-                .frame(width: 140)
-                Text("正在移入隔离区 \(model.cleanupProgress.done)/\(model.cleanupProgress.total)")
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+                JunkCleanupProgressView(model: model)
             } else if let cleanupSummary = model.lastSummary {
                 cleanupResult(cleanupSummary)
             } else {
@@ -605,6 +630,7 @@ struct JunkCleanerPage: View {
 
     private func cleanupResult(_ summary: ScanViewModel.CleanupSummary) -> some View {
         let allSkipped = summary.removedCount == 0 && !summary.skipped.isEmpty
+        let nothingRemoved = summary.removedCount == 0
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
                 if allSkipped {
@@ -614,6 +640,14 @@ struct JunkCleanerPage: View {
                         .labelStyle(.titleAndIcon)
                         .foregroundStyle(Theme.junk)
                     Text("项目因受保护、占用或缺少权限被跳过")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if nothingRemoved {
+                    Label("本次未移入任何项目", systemImage: "info.circle")
+                        .font(.headline)
+                        .labelStyle(.titleAndIcon)
+                        .foregroundStyle(.secondary)
+                    Text("未发生文件移动")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -630,7 +664,7 @@ struct JunkCleanerPage: View {
                     .foregroundStyle(.secondary)
                 }
             }
-            if !allSkipped {
+            if !nothingRemoved {
                 undoButton
             }
             if !summary.skipped.isEmpty {
@@ -652,7 +686,7 @@ struct JunkCleanerPage: View {
                         .frame(maxHeight: 320)
                     }
             }
-            if allSkipped || !model.selection.isEmpty {
+            if nothingRemoved || !model.selection.isEmpty {
                 Button("关闭") { model.dismissLastSummary() }
                     .buttonStyle(.link)
             }
@@ -677,7 +711,10 @@ struct JunkCleanerPage: View {
         hasHiddenSelection: Bool
     ) -> String {
         if hasHiddenSelection {
-            return "当前视图外另有 \(summary.hiddenCount) 项已选（\(ByteFormat.string(summary.hiddenBytes))）· 点击将先确认范围"
+            let privilegedHint = (summary.visiblePrivilegedCount > 0 && environment.helperStatus != .enabled)
+                ? "（当前视图有 \(summary.visiblePrivilegedCount) 项需特权助手）"
+                : ""
+            return "当前视图外另有 \(summary.hiddenCount) 项已选（\(ByteFormat.string(summary.hiddenBytes))）\(privilegedHint) · 点击将先确认范围"
         }
         if summary.totalPrivilegedCount > 0, environment.helperStatus != .enabled {
             return "\(summary.totalCount) 项 · 其中 \(summary.totalPrivilegedCount) 项需要特权助手，当前会跳过"
@@ -756,5 +793,24 @@ struct JunkCleanerPage: View {
 
     private var explicitCategoryNames: String {
         model.categoriesNeedingExplicitSelection.map(\.title).joined(separator: "、")
+    }
+}
+
+/// Isolates per-item `cleanupProgress` observation so the table and filter bar
+/// stay static while files are moving into quarantine.
+private struct JunkCleanupProgressView: View {
+    let model: ScanViewModel
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ProgressView(
+                value: Double(model.cleanupProgress.done),
+                total: Double(max(model.cleanupProgress.total, 1))
+            )
+            .frame(width: 140)
+            Text("正在移入隔离区 \(model.cleanupProgress.done)/\(model.cleanupProgress.total)")
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
     }
 }

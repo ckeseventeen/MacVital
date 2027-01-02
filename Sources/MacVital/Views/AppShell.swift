@@ -97,7 +97,6 @@ struct AppShell: View {
     @Environment(ScreenRecorder.self) private var recorder
     @Environment(LiveBroadcaster.self) private var live
     @Environment(ScreenPenController.self) private var pen
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The page this window was last showing, restored at launch the way
     /// Finder and System Settings come back to where you left them.
@@ -232,7 +231,11 @@ struct AppShell: View {
     private var detail: some View {
         page
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .top) { toastOverlay }
+            .overlay(alignment: .top) {
+                if environment.page != .junk {
+                    ToastOverlay()
+                }
+            }
             // Only where the permission changes what the page can see. The
             // junk page carries an inspector and places the banner in its own
             // content column — see `permissionBannerInset`.
@@ -240,26 +243,6 @@ struct AppShell: View {
                 isEnabled: environment.page.needsFullDiskAccess && environment.page != .junk
             )
             .navigationTitle(environment.page.title)
-    }
-
-    private var toastOverlay: some View {
-        let topOffset: CGFloat = (environment.page == .junk && environment.permissions.fullDiskAccess != .granted)
-            ? 62
-            : 12
-        return ZStack(alignment: .top) {
-            if let toast = environment.toast {
-                ToastPill(message: toast)
-                    .id(toast.id)
-                    .padding(.top, topOffset)
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
-        .allowsHitTesting(false)
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86),
-            value: environment.toast?.id
-        )
     }
 
     @ViewBuilder

@@ -33,6 +33,7 @@ final class ScanViewModel {
     }
     private(set) var totalFoundBytes: Int64 = 0
     private(set) var selectableCount: Int = 0
+    private(set) var findingsRevision: Int = 0
     private(set) var categorySummaries: [CategorySummary] = []
     private(set) var selectableCategorySegments: [CategorySummary] = []
     private(set) var proportionSegments: [(category: ScanCategory, bytes: Int64)] = []
@@ -134,6 +135,7 @@ final class ScanViewModel {
 
         totalFoundBytes = totalBytes
         selectableCount = totalSelectable
+        findingsRevision &+= 1
         summaryByCategory = Dictionary(uniqueKeysWithValues: ordered.map { ($0.category, $0) })
         categorySummaries = ordered
         selectableCategorySegments = ordered.filter { $0.selectableCount > 0 }

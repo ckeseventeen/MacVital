@@ -134,16 +134,32 @@ final class DashboardSupportTests: XCTestCase {
         XCTAssertEqual(lastCallback?.upload ?? -1, monitor.uploadRate, accuracy: 0.0001)
 
         // A failed kernel read skips the sample without wiping existing state.
+        let steadyDown = monitor.downloadRate
+        let steadyUp = monitor.uploadRate
         let previousCount = callbackCount
         currentSample = nil
         monitor.step(at: baseTime + Double(totalSteps + 1))
         XCTAssertEqual(callbackCount, previousCount)
         XCTAssertEqual(monitor.downloadHistory.count, monitor.historyLimit)
 
-        // Non-monotonic timestamp skips sampling without corrupting state.
+        // Duplicate, backward, and non-finite timestamps must skip without
+        // overwriting the baseline or rewinding `previousTime`.
         currentSample = NetworkByteCounters(bytesIn: bytesIn + 5_000, bytesOut: bytesOut + 1_000)
         monitor.step(at: baseTime + Double(totalSteps))
+        monitor.step(at: baseTime + 1)
+        monitor.step(at: .nan)
+        monitor.step(at: .infinity)
         XCTAssertEqual(callbackCount, previousCount)
+
+        // A valid next tick uses the intact baseline and keeps the steady rate
+        // (a rewound `previousTime` would drop the rate by thousands of B/s).
+        bytesIn += 10_000
+        bytesOut += 2_000
+        currentSample = NetworkByteCounters(bytesIn: bytesIn, bytesOut: bytesOut)
+        monitor.step(at: baseTime + Double(totalSteps + 1))
+        XCTAssertEqual(callbackCount, previousCount + 1)
+        XCTAssertEqual(monitor.downloadRate, steadyDown, accuracy: 1.0)
+        XCTAssertEqual(monitor.uploadRate, steadyUp, accuracy: 1.0)
 
         // Releasing one consumer keeps polling alive while others remain.
         monitor.release(consumer: .dashboard)
@@ -190,6 +206,8 @@ final class DashboardSupportTests: XCTestCase {
     }
 
     func testSpeedFormatRanges() {
+        XCTAssertEqual(SpeedFormat.string(.infinity), "0 B/s")
+        XCTAssertEqual(SpeedFormat.string(.nan), "0 B/s")
         XCTAssertEqual(SpeedFormat.string(-42), "0 B/s")
         XCTAssertEqual(SpeedFormat.string(512), "512 B/s")
         XCTAssertEqual(SpeedFormat.string(1_500), "2 KB/s")

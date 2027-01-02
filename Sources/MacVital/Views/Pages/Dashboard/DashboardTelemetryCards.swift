@@ -154,7 +154,7 @@ struct DashboardSafetyCard: View {
                 quarantineSummaryButton
 
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 138), spacing: 8)],
+                    columns: [GridItem(.adaptive(minimum: 130), spacing: 8)],
                     spacing: 8
                 ) {
                     Button {

@@ -394,7 +394,7 @@ struct ToastPill: View {
             let app: NSApplication? = NSApp
             guard let app else { return }
             NSAccessibility.post(
-                element: app,
+                element: app.mainWindow ?? app.keyWindow ?? app,
                 notification: .announcementRequested,
                 userInfo: [
                     .announcement: message.text,
@@ -402,5 +402,29 @@ struct ToastPill: View {
                 ]
             )
         }
+    }
+}
+
+/// Self-contained overlay that isolates `environment.toast` observation so
+/// showing or dismissing a toast does not invalidate the surrounding shell.
+struct ToastOverlay: View {
+    @Environment(AppEnvironment.self) private var environment
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if let toast = environment.toast {
+                ToastPill(message: toast)
+                    .id(toast.id)
+                    .padding(.top, 12)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .allowsHitTesting(false)
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86),
+            value: environment.toast?.id
+        )
     }
 }
