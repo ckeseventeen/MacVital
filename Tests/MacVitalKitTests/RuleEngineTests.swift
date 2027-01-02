@@ -417,6 +417,35 @@ extension RuleEngineTests {
         let ids = RuleCatalog.all.map(\.id)
         XCTAssertEqual(Set(ids).count, ids.count, "duplicate rule ids: \(Dictionary(grouping: ids) { $0 }.filter { $0.value.count > 1 }.keys)")
     }
+
+    func testModernAIDevCacheRulesAreSafeAndExplicit() {
+        let expected: [(id: String, sampleRelative: String)] = [
+            ("dev.huggingface.cache", ".cache/huggingface/hub/models--demo"),
+            ("dev.ollama.models", ".ollama/models/blobs/sha256-demo"),
+            ("dev.playwright.browsers", "Library/Caches/ms-playwright/chromium-1234"),
+            ("dev.uv.cache", "Library/Caches/uv/archive-v0/demo"),
+            ("dev.bun.cache", ".bun/install/cache/demo"),
+            ("dev.conda.pkgs", ".conda/pkgs/demo-pkg"),
+        ]
+        let protected = ProtectedPaths()
+        let rulesByID = Dictionary(uniqueKeysWithValues: RuleCatalog.developerResidue.map { ($0.id, $0) })
+
+        for entry in expected {
+            guard let rule = rulesByID[entry.id] else {
+                XCTFail("missing rule \(entry.id)")
+                continue
+            }
+            XCTAssertFalse(rule.autoSelectable, "\(entry.id) must not auto-select")
+            XCTAssertFalse(rule.allowedInUserData, "\(entry.id) must not opt into user data")
+            XCTAssertFalse(rule.requiresPrivilege, "\(entry.id) must not require privilege")
+            XCTAssertTrue(rule.rebuildable, "\(entry.id) should be marked rebuildable")
+            XCTAssertTrue(rule.pattern.matches(rule.pattern.literalPrefix), "\(entry.id) should match its literal prefix")
+            let samplePath = ProtectedPaths.normalize("\(PathRedaction.home)/\(entry.sampleRelative)")
+            XCTAssertTrue(rule.pattern.matches(samplePath), "\(entry.id) failed to match \(samplePath)")
+            XCTAssertNil(protected.isHardDenied(rule.pattern.literalPrefix), "\(entry.id) literal prefix should not be hard-denied")
+            XCTAssertNil(protected.isHardDenied(samplePath), "\(entry.id) sample path should not be hard-denied")
+        }
+    }
 }
 
 /// A build that cannot reach root must not offer to remove root-owned paths.

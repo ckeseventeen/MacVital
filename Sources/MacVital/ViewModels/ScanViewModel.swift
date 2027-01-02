@@ -343,6 +343,30 @@ final class ScanViewModel {
         selection = CleanPlanBuilder.defaultSelection(for: findings, rules: environment.rules)
     }
 
+    /// Persist user-ignored paths and immediately hide matching items from the
+    /// current scan results so the list reflects the exclusion right away.
+    func ignore(_ targets: [Finding]) {
+        guard !targets.isEmpty else { return }
+        for target in targets {
+            environment.settings.addIgnoredPath(target.item.path)
+        }
+        let prefixes = ScanEngine.normalizedIgnoredPrefixes(targets.map(\.item.path))
+        let removedIDs = Set(
+            findings.filter { ScanEngine.isIgnored($0.item.path, ignoredPrefixes: prefixes) }.map(\.id)
+        )
+        findings.removeAll { removedIDs.contains($0.id) }
+        selection.subtract(removedIDs)
+        if let selectedID = selectedFindingID, removedIDs.contains(selectedID) {
+            selectedFindingID = nil
+        }
+        deniedCount = findings.filter(\.decision.isDenied).count
+        lastSummary = nil
+        let message = targets.count == 1
+            ? "已忽略「\(targets[0].item.displayName)」，以后不再扫描"
+            : "已忽略 \(targets.count) 项，以后不再扫描"
+        environment.showToast(message, systemImage: "eye.slash", tint: .accent)
+    }
+
     // MARK: - Clean
 
     func performCleanup(onlyIDs allowedIDs: Set<UUID>? = nil) async {

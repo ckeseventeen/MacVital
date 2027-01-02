@@ -21,6 +21,7 @@ import MacVitalKit
 ///   and the context menu, and clicking elsewhere clears it, which is exactly
 ///   why it must not double as "delete these".
 struct FindingsTable: View {
+    @Environment(AppEnvironment.self) private var environment
     @Environment(ScanViewModel.self) private var model
 
     let findings: [Finding]
@@ -191,6 +192,13 @@ struct FindingsTable: View {
             let paths = targets.map(\.item.path).joined(separator: "\n")
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(paths, forType: .string)
+            environment.showToast("已拷贝路径", systemImage: "doc.on.doc", tint: .accent)
+        }
+        if !targets.isEmpty {
+            Divider()
+            Button(targets.count == 1 ? "忽略此路径（以后不再扫描）" : "忽略这 \(targets.count) 个路径") {
+                model.ignore(targets)
+            }
         }
     }
 

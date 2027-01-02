@@ -24,6 +24,7 @@ struct JunkCleanerPage: View {
     /// of a default-sized window to say "select something", and the table
     /// already carries what most rows need in its 说明 column and tooltips.
     @SceneStorage("junk.showInspector") private var showInspector = false
+    @SceneStorage("junk.groupDuplicates") private var groupDuplicates = true
 
     private struct FilterKey: Equatable {
         let findingsRevision: Int
@@ -228,6 +229,11 @@ struct JunkCleanerPage: View {
                     } else {
                         ContentUnavailableView.search(text: searchText)
                     }
+                } else if model.categoryFilter == .duplicateFiles && groupDuplicates {
+                    DuplicateGroupsView(
+                        findings: rows,
+                        rowSelection: $rowSelection
+                    )
                 } else {
                     FindingsTable(
                         findings: rows,
@@ -259,31 +265,45 @@ struct JunkCleanerPage: View {
                     highlightedCategory: model.categoryFilter
                 )
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    categoryFilterChip(
-                        title: "全部",
-                        detail: "\(model.findings.count)",
-                        tint: Theme.accent,
-                        isActive: model.categoryFilter == nil
-                    ) {
-                        model.categoryFilter = nil
-                    }
-                    ForEach(presentCategories) { entry in
-                        let detail = entry.selectableBytes > 0
-                            ? ByteFormat.compact(entry.selectableBytes)
-                            : "\(entry.totalCount) 项"
+            HStack(spacing: 10) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
                         categoryFilterChip(
-                            title: entry.category.title,
-                            detail: detail,
-                            tint: entry.category.tint,
-                            isActive: model.categoryFilter == entry.category
+                            title: "全部",
+                            detail: "\(model.findings.count)",
+                            tint: Theme.accent,
+                            isActive: model.categoryFilter == nil
                         ) {
-                            model.categoryFilter = model.categoryFilter == entry.category ? nil : entry.category
+                            model.categoryFilter = nil
+                        }
+                        ForEach(presentCategories) { entry in
+                            let detail = entry.selectableBytes > 0
+                                ? ByteFormat.compact(entry.selectableBytes)
+                                : "\(entry.totalCount) 项"
+                            categoryFilterChip(
+                                title: entry.category.title,
+                                detail: detail,
+                                tint: entry.category.tint,
+                                isActive: model.categoryFilter == entry.category
+                            ) {
+                                model.categoryFilter = model.categoryFilter == entry.category ? nil : entry.category
+                            }
                         }
                     }
+                    .padding(.vertical, 1)
                 }
-                .padding(.vertical, 1)
+
+                if model.categoryFilter == .duplicateFiles {
+                    Picker("", selection: $groupDuplicates) {
+                        Text("分组").tag(true)
+                        Text("表格").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 108)
+                    .controlSize(.small)
+                    .help("在重复文件分组视图和明细表格之间切换")
+                }
             }
         }
         .padding(.horizontal, 16)

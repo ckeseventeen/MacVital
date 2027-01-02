@@ -237,6 +237,60 @@ public enum RuleCatalog {
             kind: "Docker 日志",
             rationale: "Docker Desktop 的运行日志。"
         ),
+        CleanupRule(
+            id: "dev.huggingface.cache",
+            category: .developerResidue,
+            pattern: "~/.cache/huggingface/**",
+            kind: "Hugging Face 模型缓存",
+            rationale: "Hugging Face 模型权重与分词器缓存，删除后可重新下载，但体积较大且耗时较长。",
+            rebuildable: true,
+            autoSelectable: false
+        ),
+        CleanupRule(
+            id: "dev.ollama.models",
+            category: .developerResidue,
+            pattern: "~/.ollama/models/**",
+            kind: "Ollama 本地模型",
+            rationale: "Ollama 已拉取的本地模型文件。删除后需要重新执行 `ollama pull`，也会影响本机 AI 判定功能。",
+            rebuildable: true,
+            autoSelectable: false
+        ),
+        CleanupRule(
+            id: "dev.playwright.browsers",
+            category: .developerResidue,
+            pattern: "~/Library/Caches/ms-playwright/**",
+            kind: "Playwright 浏览器缓存",
+            rationale: "Playwright 下载的 Chromium / Firefox / WebKit 浏览器内核，删除后可通过 `playwright install` 重新安装。",
+            rebuildable: true,
+            autoSelectable: false
+        ),
+        CleanupRule(
+            id: "dev.uv.cache",
+            category: .developerResidue,
+            pattern: "~/Library/Caches/uv/**",
+            kind: "uv 缓存",
+            rationale: "Python uv 的包与虚拟环境下载缓存，联网可重建。",
+            rebuildable: true,
+            autoSelectable: false
+        ),
+        CleanupRule(
+            id: "dev.bun.cache",
+            category: .developerResidue,
+            pattern: "~/.bun/install/cache/**",
+            kind: "Bun 包缓存",
+            rationale: "Bun 全局依赖安装缓存，联网可重建。",
+            rebuildable: true,
+            autoSelectable: false
+        ),
+        CleanupRule(
+            id: "dev.conda.pkgs",
+            category: .developerResidue,
+            pattern: "~/.conda/pkgs/**",
+            kind: "Conda 包缓存",
+            rationale: "Conda / Mamba 下载的包归档与硬链接缓存，清理前请确认无离线环境依赖。",
+            rebuildable: true,
+            autoSelectable: false
+        ),
     ]
 
     // MARK: - Developer residue (searched under project roots)

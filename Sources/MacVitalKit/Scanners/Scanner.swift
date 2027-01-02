@@ -13,6 +13,8 @@ public struct ScanOptions: Sendable, Codable, Equatable {
     public var maxUserFileResults: Int
     /// Ignore developer artifacts smaller than this — noise, not signal.
     public var minimumReportedSize: Int64
+    /// User-managed paths excluded from scan results and AI explanations.
+    public var ignoredPaths: [String]
 
     public init(
         projectRoots: [String]? = nil,
@@ -20,7 +22,8 @@ public struct ScanOptions: Sendable, Codable, Equatable {
         largeFileThreshold: Int64 = 256 * 1_000_000,
         userFileRoots: [String]? = nil,
         maxUserFileResults: Int = 300,
-        minimumReportedSize: Int64 = 1_000_000
+        minimumReportedSize: Int64 = 1_000_000,
+        ignoredPaths: [String] = []
     ) {
         let home = PathRedaction.home
         self.projectRoots = projectRoots ?? [
@@ -36,6 +39,28 @@ public struct ScanOptions: Sendable, Codable, Equatable {
         }
         self.maxUserFileResults = maxUserFileResults
         self.minimumReportedSize = minimumReportedSize
+        self.ignoredPaths = ignoredPaths
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case projectRoots
+        case projectSearchDepth
+        case largeFileThreshold
+        case userFileRoots
+        case maxUserFileResults
+        case minimumReportedSize
+        case ignoredPaths
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.projectRoots = try container.decode([String].self, forKey: .projectRoots)
+        self.projectSearchDepth = try container.decode(Int.self, forKey: .projectSearchDepth)
+        self.largeFileThreshold = try container.decode(Int64.self, forKey: .largeFileThreshold)
+        self.userFileRoots = try container.decode([String].self, forKey: .userFileRoots)
+        self.maxUserFileResults = try container.decode(Int.self, forKey: .maxUserFileResults)
+        self.minimumReportedSize = try container.decode(Int64.self, forKey: .minimumReportedSize)
+        self.ignoredPaths = try container.decodeIfPresent([String].self, forKey: .ignoredPaths) ?? []
     }
 
     public static let `default` = ScanOptions()

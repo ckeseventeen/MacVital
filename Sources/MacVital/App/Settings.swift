@@ -100,6 +100,12 @@ final class AppSettings {
     private var projectRootsRaw: String {
         didSet { defaults.set(projectRootsRaw, forKey: Keys.projectRootsRaw) }
     }
+    private var ignoredPathsRaw: String {
+        didSet { defaults.set(ignoredPathsRaw, forKey: Keys.ignoredPathsRaw) }
+    }
+    var enableGlobalHotKeys: Bool {
+        didSet { defaults.set(enableGlobalHotKeys, forKey: Keys.enableGlobalHotKeys) }
+    }
 
     var hasCloudKey: Bool
 
@@ -115,6 +121,8 @@ final class AppSettings {
         static let largeFileThresholdMB = "largeFileThresholdMB"
         static let projectSearchDepth = "projectSearchDepth"
         static let projectRootsRaw = "projectRootsRaw"
+        static let ignoredPathsRaw = "ignoredPathsRaw"
+        static let enableGlobalHotKeys = "enableGlobalHotKeys"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -139,6 +147,8 @@ final class AppSettings {
         largeFileThresholdMB = defaults.object(forKey: Keys.largeFileThresholdMB) as? Int ?? 256
         projectSearchDepth = defaults.object(forKey: Keys.projectSearchDepth) as? Int ?? 5
         projectRootsRaw = defaults.string(forKey: Keys.projectRootsRaw) ?? ""
+        ignoredPathsRaw = defaults.string(forKey: Keys.ignoredPathsRaw) ?? ""
+        enableGlobalHotKeys = defaults.object(forKey: Keys.enableGlobalHotKeys) as? Bool ?? true
         hasCloudKey = KeychainStore.has(.anthropicAPIKey)
     }
 
@@ -159,16 +169,90 @@ final class AppSettings {
 
     var projectRoots: [String] {
         get {
-            let stored = projectRootsRaw
-                .split(separator: "\n")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
+            let stored = Self.parsePathLines(projectRootsRaw)
             return stored.isEmpty ? ScanOptions().projectRoots : stored
         }
-        set { projectRootsRaw = newValue.joined(separator: "\n") }
+        set { projectRootsRaw = Self.deduplicatedLines(newValue).joined(separator: "\n") }
     }
 
     var usesDefaultProjectRoots: Bool { projectRootsRaw.isEmpty }
+
+    func addProjectRoot(_ rawPath: String) {
+        let normalized = Self.normalizeSettingPath(rawPath)
+        guard !normalized.isEmpty else { return }
+        var list = usesDefaultProjectRoots ? ScanOptions().projectRoots : projectRoots
+        if !list.contains(normalized) {
+            list.append(normalized)
+            projectRoots = list
+        }
+    }
+
+    func removeProjectRoot(_ path: String) {
+        let target = Self.normalizeSettingPath(path)
+        var list = usesDefaultProjectRoots ? ScanOptions().projectRoots : projectRoots
+        list.removeAll { Self.normalizeSettingPath($0) == target || $0 == path }
+        projectRoots = list
+    }
+
+    func resetProjectRoots() {
+        projectRootsRaw = ""
+    }
+
+    var ignoredPaths: [String] {
+        get { Self.parsePathLines(ignoredPathsRaw) }
+        set { ignoredPathsRaw = Self.deduplicatedLines(newValue).joined(separator: "\n") }
+    }
+
+    func addIgnoredPath(_ rawPath: String) {
+        let normalized = Self.normalizeSettingPath(rawPath)
+        guard !normalized.isEmpty, normalized != "/" else { return }
+        var list = ignoredPaths
+        if !list.contains(normalized) {
+            list.append(normalized)
+            ignoredPaths = list
+        }
+    }
+
+    func removeIgnoredPath(_ path: String) {
+        let target = Self.normalizeSettingPath(path)
+        var list = ignoredPaths
+        list.removeAll { Self.normalizeSettingPath($0) == target || $0 == path }
+        ignoredPaths = list
+    }
+
+    func clearIgnoredPaths() {
+        ignoredPathsRaw = ""
+    }
+
+    private static func parsePathLines(_ raw: String) -> [String] {
+        deduplicatedLines(raw.split(separator: "\n").map(String.init))
+    }
+
+    private static func deduplicatedLines(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for value in values {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
+    }
+
+    private static func normalizeSettingPath(_ rawPath: String) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let home = PathRedaction.home
+        let expanded: String
+        if trimmed == "~" {
+            expanded = home
+        } else if trimmed.hasPrefix("~/") {
+            expanded = home + String(trimmed.dropFirst(1))
+        } else {
+            expanded = trimmed
+        }
+        return ProtectedPaths.normalize(expanded)
+    }
 
     func setCloudKey(_ key: String?) throws {
         try KeychainStore.set(key, for: .anthropicAPIKey)
@@ -185,7 +269,8 @@ final class AppSettings {
         return ScanOptions(
             projectRoots: usesDefaultProjectRoots ? nil : projectRoots,
             projectSearchDepth: safeDepth,
-            largeFileThreshold: Int64(safeThresholdMB) * 1_000_000
+            largeFileThreshold: Int64(safeThresholdMB) * 1_000_000,
+            ignoredPaths: ignoredPaths
         )
     }
 

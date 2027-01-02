@@ -242,6 +242,86 @@ final class ScanEngineTests: XCTestCase {
             "expected permission warning, got \(result.warnings)"
         )
     }
+
+    // MARK: - Ignored paths
+
+    func testIgnoredPathsExcludeExactAndSubtreeWithoutAffectingSiblings() async throws {
+        let exact = try makeFile("exact.bin")
+        let inside = try makeFile("keep_dir/nested/file.bin")
+        let keepDir = ProtectedPaths.normalize(sandbox.appendingPathComponent("keep_dir").path)
+        let sibling = try makeFile("keep_dir_sibling/file.bin")
+        let kept = try makeFile("normal.bin")
+        let homeRelativePrefix = "~/ignored-demo-nonexistent"
+        let normalizedHomeSample = ProtectedPaths.normalize("\(PathRedaction.home)/ignored-demo-nonexistent/sub.bin")
+
+        XCTAssertTrue(ScanEngine.isIgnored(
+            normalizedHomeSample,
+            ignoredPrefixes: ScanEngine.normalizedIgnoredPrefixes([homeRelativePrefix, "/"])
+        ))
+        XCTAssertFalse(ScanEngine.isIgnored(
+            kept,
+            ignoredPrefixes: ScanEngine.normalizedIgnoredPrefixes(["/"])
+        ))
+
+        let options = ScanOptions(ignoredPaths: [exact, keepDir, "/"])
+        let result = try await ScanEngine(
+            rules: RuleIndex(rules: [sandboxRule]),
+            quarantineRoot: sandbox.appendingPathComponent("Quarantine").path,
+            scanners: [
+                StubScanner(category: .largeFiles, items: [
+                    fileItem(path: exact),
+                    fileItem(path: inside),
+                    fileItem(path: sibling),
+                    fileItem(path: kept),
+                ]),
+            ]
+        ).scan(categories: [.largeFiles], options: options, progress: { _ in })
+
+        XCTAssertEqual(Set(result.findings.map(\.item.path)), [sibling, kept])
+    }
+
+    func testIgnoredPathsNeverReachAdvisor() async throws {
+        let ignored = try makeFile("private.bin")
+        let visible = try makeFile("public.bin")
+        let recorder = RecordingAdvisor()
+        let options = ScanOptions(ignoredPaths: [ignored])
+
+        let result = try await ScanEngine(
+            rules: RuleIndex(rules: [sandboxRule]),
+            advisor: recorder,
+            quarantineRoot: sandbox.appendingPathComponent("Quarantine").path,
+            scanners: [
+                StubScanner(category: .largeFiles, items: [
+                    fileItem(path: ignored),
+                    fileItem(path: visible),
+                ]),
+            ]
+        ).scan(categories: [.largeFiles], options: options, progress: { _ in })
+
+        XCTAssertEqual(result.findings.map(\.item.path), [visible])
+        let seenPaths = recorder.recordedPaths
+        XCTAssertEqual(seenPaths.count, 1)
+        XCTAssertFalse(seenPaths.contains { $0.contains("private.bin") })
+        XCTAssertTrue(seenPaths.contains { $0.contains("public.bin") })
+    }
+}
+
+private final class RecordingAdvisor: AIAdvisor, @unchecked Sendable {
+    let source: AISource = .heuristic
+    private let lock = NSLock()
+    private var paths: [String] = []
+
+    var recordedPaths: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return paths
+    }
+
+    func assess(_ batch: [AIEvidence]) async throws -> [UUID: AIAssessment] {
+        lock.lock()
+        paths.append(contentsOf: batch.map(\.redactedPath))
+        lock.unlock()
+        return [:]
+    }
 }
 
 private struct PermissionReportingScanner: MacVitalKit.Scanner {
